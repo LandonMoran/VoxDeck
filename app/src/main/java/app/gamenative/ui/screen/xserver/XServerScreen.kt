@@ -2625,6 +2625,7 @@ fun XServerScreen(
                                 imageFs = imageFs,
                                 envVars = envVars,
                                 isWin64 = xServerState.value.wineInfo.isWin64,
+                                screenReaderSpoof = container.getExtra("screenReaderSpoof", "NVDA"),
                             )
                             extractArm64ecInputDLLs(context, container) // REQUIRED: Uses updated xinput1_3 main.c from x86_64 build, prevents crashes with 3+ players, avoids need for input shim dlls.
                             extractx86_64InputDlls(context, container)
