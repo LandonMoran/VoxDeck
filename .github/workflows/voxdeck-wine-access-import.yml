@@ -1,0 +1,33 @@
+name: voxdeck-wine-access-import
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_url:
+        description: Bundle URL
+        required: true
+      branch:
+        description: Branch
+        required: true
+        default: feat/wine-access-setup-speech
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Import bundle
+        env:
+          BUNDLE_URL: ${{ inputs.bundle_url }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          set -euo pipefail
+          curl -fsSL "$BUNDLE_URL" -o /tmp/import.bundle
+          git bundle verify /tmp/import.bundle
+          git fetch /tmp/import.bundle "refs/heads/$BRANCH:refs/remotes/import/$BRANCH"
+          git push --force origin "refs/remotes/import/$BRANCH:refs/heads/$BRANCH"
