@@ -31,6 +31,21 @@ data class PinnedDotnetRuntime(
     val sha256: String,
 )
 
+data class PinnedWineIcu(
+    val version: String,
+    val url: String,
+    val sha256: String,
+)
+
+data class PinnedCpp2Il(
+    /** Version MelonLoader records in Config.cfg so it skips its own Cpp2IL download. */
+    val dumperVersion: String,
+    val url: String,
+    val sha256: String,
+    val pluginUrl: String,
+    val pluginSha256: String,
+)
+
 data class AccessibilityModRecipe(
     val id: String,
     val gameName: String,
@@ -55,6 +70,10 @@ data class AccessibilityModRecipe(
     val modFolder: String = "",
     /** Pinned portable .NET runtime seeded into MelonLoader/Dependencies/dotnet. */
     val dotnetRuntime: PinnedDotnetRuntime? = null,
+    /** Pinned Wine ICU x86_64 DLLs seeded into the Wine prefix's system32 folder. */
+    val wineIcu: PinnedWineIcu? = null,
+    /** Pinned Cpp2IL build seeded into MelonLoader's Il2CppAssemblyGenerator folder. */
+    val cpp2il: PinnedCpp2Il? = null,
 )
 
 object AccessibilityModRecipes {
@@ -118,6 +137,31 @@ object AccessibilityModRecipes {
                         val sha256 = runtime.optString("sha256", "").trim()
                         if (version.isNotEmpty() && url.isNotEmpty() && sha256.isNotEmpty()) {
                             PinnedDotnetRuntime(version, url, sha256)
+                        } else {
+                            null
+                        }
+                    },
+                    wineIcu = obj.optJSONObject("wineIcu")?.let { icu ->
+                        val version = icu.optString("version", "").trim()
+                        val url = icu.optString("url", "").trim()
+                        val sha256 = icu.optString("sha256", "").trim()
+                        if (version.isNotEmpty() && url.isNotEmpty() && sha256.isNotEmpty()) {
+                            PinnedWineIcu(version, url, sha256)
+                        } else {
+                            null
+                        }
+                    },
+                    cpp2il = obj.optJSONObject("cpp2il")?.let { dumper ->
+                        val dumperVersion = dumper.optString("dumperVersion", "").trim()
+                        val url = dumper.optString("url", "").trim()
+                        val sha256 = dumper.optString("sha256", "").trim()
+                        val pluginUrl = dumper.optString("pluginUrl", "").trim()
+                        val pluginSha256 = dumper.optString("pluginSha256", "").trim()
+                        if (
+                            dumperVersion.isNotEmpty() && url.isNotEmpty() && sha256.isNotEmpty() &&
+                            pluginUrl.isNotEmpty() && pluginSha256.isNotEmpty()
+                        ) {
+                            PinnedCpp2Il(dumperVersion, url, sha256, pluginUrl, pluginSha256)
                         } else {
                             null
                         }

@@ -21,6 +21,8 @@ import java.net.URL
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import org.apache.commons.compress.compressors.xz.XZCompressorInputStream
 import org.json.JSONArray
 import org.json.JSONObject
 import timber.log.Timber
@@ -134,7 +136,7 @@ object AccessibilityModInstaller {
         val cacheDir = File(context.cacheDir, "voxdeck-mods/${recipe.id}").apply { mkdirs() }
         val trackedPaths = LinkedHashSet<String>()
         val prefixTrackedPaths = LinkedHashSet<String>()
-        val winePrefix = if (recipe.loader == ModLoaderType.LOVELY) {
+        val winePrefix = if (recipe.loader == ModLoaderType.LOVELY || recipe.wineIcu != null) {
             resolveWinePrefix(context, libraryItem, gameDir) ?: return@withContext Result.failure(
                 IllegalStateException(
                     "Could not find the Wine prefix for ${recipe.gameName}. Launch the game once, then try again.",
@@ -206,6 +208,30 @@ object AccessibilityModInstaller {
                     downloadFile(runtime.url, runtimeZip)
                 }
                 trackedPaths += installPinnedDotnetRuntime(runtime, gameDir, runtimeZip)
+            }
+
+            // 1c. Seed pinned ICU DLLs into the Wine prefix (Wine's icu.dll forwards to icuuc68/icuin68).
+            recipe.wineIcu?.let { icu ->
+                onProgress("Installing ICU ${icu.version} DLLs into the Wine prefix")
+                val icuArchive = File(cacheDir, "icu-${icu.version}-x86_64.tar.xz")
+                if (!isPinnedFileVerified(icuArchive, icu.sha256)) {
+                    downloadFile(icu.url, icuArchive)
+                }
+                prefixTrackedPaths += installPinnedWineIcu(icu, requireNotNull(winePrefix), icuArchive)
+            }
+
+            // 1d. Pre-seed a pinned Cpp2IL build so MelonLoader skips its old release download.
+            recipe.cpp2il?.let { dumper ->
+                onProgress("Installing pinned Cpp2IL ${dumper.dumperVersion} dumper")
+                val dumperZip = File(cacheDir, "cpp2il-${dumper.dumperVersion}-win-x64.zip")
+                if (!isPinnedFileVerified(dumperZip, dumper.sha256)) {
+                    downloadFile(dumper.url, dumperZip)
+                }
+                val pluginDll = File(cacheDir, "Cpp2IL.Plugin.StrippedCodeRegSupport.dll")
+                if (!isPinnedFileVerified(pluginDll, dumper.pluginSha256)) {
+                    downloadFile(dumper.pluginUrl, pluginDll)
+                }
+                trackedPaths += installPinnedCpp2Il(dumper, gameDir, dumperZip, pluginDll)
             }
 
             // 2. Download & stage any prerequisite extra repos (e.g., BaseMod for Slay the Spire)
@@ -628,6 +654,129 @@ object AccessibilityModInstaller {
         }
         return extracted
     }
+
+    internal fun wineSystem32Dir(winePrefix: File): File =
+        File(winePrefix, "drive_c/windows/system32")
+
+    /**
+     * Verifies a downloaded ICU 6.8.2 x86_64 tarball against its pinned SHA-256 and copies
+     * icuuc68.dll, icuin68.dll and icudt68.dll into the Wine prefix's system32 folder, where
+     * Wine's icu.dll forwarders look for them.
+     */
+    internal fun installPinnedWineIcu(
+        icu: PinnedWineIcu,
+        winePrefix: File,
+        icuArchive: File,
+    ): List<String> {
+        if (!isPinnedFileVerified(icuArchive, icu.sha256)) {
+            throw IllegalStateException(
+                "ICU ${icu.version} DLL download did not match its pinned SHA-256",
+            )
+        }
+        val required = listOf("icudt68.dll", "icuin68.dll", "icuuc68.dll")
+        val stage = File(icuArchive.parentFile, ".icu-stage-${System.nanoTime()}").apply { mkdirs() }
+        try {
+            val found = HashSet<String>()
+            XZCompressorInputStream(BufferedInputStream(icuArchive.inputStream())).use { xz ->
+                TarArchiveInputStream(xz).use { tar ->
+                    var entry = tar.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.removePrefix("./")
+                        if (entry.isFile && required.contains(name)) {
+                            FileOutputStream(File(stage, name)).use { out -> tar.copyTo(out) }
+                            found.add(name)
+                        }
+                        entry = tar.nextEntry
+                    }
+                }
+            }
+            val missing = required.filterNot { found.contains(it) }
+            if (missing.isNotEmpty()) {
+                throw IllegalStateException("ICU ${icu.version} archive is missing ${missing.joinToString()}")
+            }
+            val destDir = wineSystem32Dir(winePrefix)
+            destDir.mkdirs()
+            val rootPath = winePrefix.canonicalFile.toPath()
+            return required.map { name ->
+                File(stage, name).copyTo(File(destDir, name), overwrite = true)
+                rootPath.relativize(File(destDir, name).canonicalFile.toPath())
+                    .toString().replace('\\', '/')
+            }
+        } finally {
+            stage.deleteRecursively()
+        }
+    }
+
+    internal fun cpp2ilGeneratorDir(gameDir: File): File =
+        File(gameDir, "MelonLoader/Dependencies/Il2CppAssemblyGenerator")
+
+    internal fun cpp2ilConfigFile(gameDir: File): File =
+        File(cpp2ilGeneratorDir(gameDir), "Config.cfg")
+
+    /**
+     * Verifies a pinned Cpp2IL build and plugin, extracts Cpp2IL.exe into MelonLoader's
+     * Il2CppAssemblyGenerator folder, adds the StrippedCodeRegSupport plugin, and writes a
+     * matching Config.cfg so MelonLoader 0.7.5 treats Cpp2IL as already up to date.
+     */
+    internal fun installPinnedCpp2Il(
+        dumper: PinnedCpp2Il,
+        gameDir: File,
+        dumperZip: File,
+        pluginDll: File,
+    ): List<String> {
+        if (!isPinnedFileVerified(dumperZip, dumper.sha256)) {
+            throw IllegalStateException(
+                "Cpp2IL ${dumper.dumperVersion} download did not match its pinned SHA-256",
+            )
+        }
+        if (!isPinnedFileVerified(pluginDll, dumper.pluginSha256)) {
+            throw IllegalStateException(
+                "Cpp2IL StrippedCodeRegSupport plugin did not match its pinned SHA-256",
+            )
+        }
+        val genDir = cpp2ilGeneratorDir(gameDir)
+        val cpp2ilDir = File(genDir, "Cpp2IL")
+        val tracked = LinkedHashSet<String>()
+        tracked += extractZipTracking(dumperZip, cpp2ilDir, gameDir)
+        if (!File(cpp2ilDir, "Cpp2IL.exe").isFile) {
+            throw IllegalStateException("Cpp2IL ${dumper.dumperVersion} package has no Cpp2IL.exe")
+        }
+        val pluginDest = File(cpp2ilDir, "Plugins/Cpp2IL.Plugin.StrippedCodeRegSupport.dll")
+        pluginDest.parentFile?.mkdirs()
+        pluginDll.copyTo(pluginDest, overwrite = true)
+        tracked += manifestRelativePath(gameDir, pluginDest)
+        val configFile = cpp2ilConfigFile(gameDir)
+        configFile.parentFile?.mkdirs()
+        val existingConfig = if (configFile.isFile) configFile.readText() else null
+        configFile.writeText(cpp2ilConfigText(existingConfig, dumper.dumperVersion))
+        tracked += manifestRelativePath(gameDir, configFile)
+        return tracked.toList()
+    }
+
+    private fun cpp2ilConfigText(existing: String?, dumperVersion: String): String {
+        if (existing != null) {
+            val dumperLine = Regex("""(?m)^[ \t]*"?DumperVersion"?[ \t]*=.*$""")
+            val scrsLine = Regex("""(?m)^[ \t]*"?DumperSCRSVersion"?[ \t]*=.*$""")
+            if (dumperLine.containsMatchIn(existing) && scrsLine.containsMatchIn(existing)) {
+                return existing
+                    .replace(dumperLine, "DumperVersion = \"$dumperVersion\"")
+                    .replace(scrsLine, "DumperSCRSVersion = \"$dumperVersion\"")
+            }
+        }
+        return buildString {
+            appendLine("[Il2CppAssemblyGenerator]")
+            appendLine("GameAssemblyHash = \"\"")
+            appendLine("DeobfuscationRegex = \"\"")
+            appendLine("UnityVersion = \"0.0.0.0\"")
+            appendLine("DumperVersion = \"$dumperVersion\"")
+            appendLine("DumperSCRSVersion = \"$dumperVersion\"")
+            appendLine("OldFiles = []")
+        }
+    }
+
+    private fun manifestRelativePath(manifestRoot: File, file: File): String =
+        manifestRoot.canonicalFile.toPath().relativize(file.canonicalFile.toPath())
+            .toString().replace('\\', '/')
 
     private fun stageDownloadedPayload(payload: File, destDir: File, manifestRoot: File): List<String> {
         val lower = payload.name.lowercase()
