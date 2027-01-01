@@ -388,15 +388,58 @@ class AccessibilityModsTest {
     }
 
     @Test
-    fun `sapi bridge opt-in is false by default and true only for Balatro`() {
+    fun `super auto pets recipe uses MelonLoader, SAPI bridge, and keeps UIA available`() {
+        val recipesFile = File("src/main/assets/voxdeck/accessibility-mod-recipes.json")
+        val recipes = AccessibilityModRecipes.parseJson(recipesFile.readText())
+        val recipe = recipes.firstOrNull { it.id == "super-auto-pets-access" }
+        assertNotNull(recipe)
+        recipe!!
+        assertEquals("Super Auto Pets", recipe.gameName)
+        assertEquals(1714040, recipe.steamAppId)
+        assertEquals("Super Auto Pets Accessibility", recipe.modName)
+        assertEquals(ModLoaderType.MELONLOADER, recipe.loader)
+        assertEquals("LavaGang/MelonLoader", recipe.loaderRepo)
+        assertEquals("MelonLoader.x64.zip", recipe.loaderAssetPattern)
+        assertEquals("GreenBeanGravy/SuperAutoAccessibility", recipe.modRepo)
+        assertEquals("SuperAutoAccessibility.dll", recipe.modAssetPattern)
+        assertTrue(AccessibilityModRecipes.matchesAssetPattern("SuperAutoAccessibility.dll", recipe.modAssetPattern))
+        assertFalse(AccessibilityModRecipes.matchesAssetPattern("SAPAccess.Installer.exe", recipe.modAssetPattern))
+        assertTrue(recipe.sapiBridge)
+        val overrides = recipe.wineDllOverrides.split(';').map { it.trim() }
+        assertTrue(overrides.contains("version=n,b"))
+        assertTrue("MelonLoader 0.7.4+ ships winhttp.dll as its proxy", overrides.contains("winhttp=n,b"))
+        assertFalse(
+            "Super Auto Pets needs Wine's UIA for UnityA11y",
+            overrides.any { it.substringBefore('=').trim().equals("uiautomationcore", ignoreCase = true) },
+        )
+        assertTrue(recipe.notes.contains("Il2CppAssemblies"))
+
+        val root = Files.createTempDirectory("voxdeck-sap-recipe").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            assertEquals(
+                File(gameDir, "Mods").canonicalFile,
+                AccessibilityModInstaller.modDestinationDir(recipe, gameDir).canonicalFile,
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `sapi bridge opt-in is false by default and enabled only for Tolk recipes`() {
         val recipesFile = File("src/main/assets/voxdeck/accessibility-mod-recipes.json")
         val recipes = AccessibilityModRecipes.parseJson(recipesFile.readText())
         val balatro = recipes.firstOrNull { it.id == "balatro-blindfold" }
+        val superAutoPets = recipes.firstOrNull { it.id == "super-auto-pets-access" }
         assertNotNull(balatro)
+        assertNotNull(superAutoPets)
         assertTrue(balatro!!.sapiBridge)
-        assertTrue(
-            "Only Balatro should opt in to the SAPI bridge",
-            recipes.filter { it.id != "balatro-blindfold" }.none { it.sapiBridge },
+        assertTrue(superAutoPets!!.sapiBridge)
+        assertEquals(
+            "Only Tolk recipes should opt in to the SAPI bridge",
+            setOf("balatro-blindfold", "super-auto-pets-access"),
+            recipes.filter { it.sapiBridge }.map { it.id }.toSet(),
         )
 
         val defaultRecipe = AccessibilityModRecipes.parseJson(

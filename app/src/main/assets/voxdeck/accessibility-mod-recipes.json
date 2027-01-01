@@ -80,6 +80,20 @@
       "notes": "Dedicated screen reader mod for Final Fantasy VI Pixel Remaster with menus, battle reading, and field pathfinding via MelonLoader x64."
     },
     {
+      "id": "super-auto-pets-access",
+      "gameName": "Super Auto Pets",
+      "steamAppId": 1714040,
+      "modName": "Super Auto Pets Accessibility",
+      "loader": "MELONLOADER",
+      "loaderRepo": "LavaGang/MelonLoader",
+      "loaderAssetPattern": "MelonLoader.x64.zip",
+      "modRepo": "GreenBeanGravy/SuperAutoAccessibility",
+      "modAssetPattern": "SuperAutoAccessibility.dll",
+      "wineDllOverrides": "version=n,b;winhttp=n,b",
+      "sapiBridge": true,
+      "notes": "Installs MelonLoader (0.7.3+ required for Unity 6) into the game folder and Super Auto Pets Accessibility into Mods. Uses Tolk/SAPI speech plus UnityA11y/AccessKit UI Automation through VoxDeck's Wine Access bridge (keeps UIA enabled). First game launch generates MelonLoader/Il2CppAssemblies and can take several minutes; the game window opens after generation finishes."
+    },
+    {
       "id": "persona-4-golden-access",
       "gameName": "Persona 4 Golden",
       "steamAppId": 1113000,
