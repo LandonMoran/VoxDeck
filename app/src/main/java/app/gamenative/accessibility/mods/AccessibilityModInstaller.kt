@@ -1,6 +1,7 @@
 package app.gamenative.accessibility.mods
 
 import android.content.Context
+import app.gamenative.accessibility.agm.AgmWinetricks
 import app.gamenative.accessibility.agm.AudiogameInstaller
 import app.gamenative.accessibility.hearthstone.HearthstoneAccess
 import app.gamenative.data.GameSource
@@ -195,6 +196,16 @@ object AccessibilityModInstaller {
                     }
                     ModLoaderType.PATCH -> Unit
                 }
+            }
+
+            // 1b. Seed a pinned portable .NET runtime when the loader needs one (MelonLoader hostfxr).
+            recipe.dotnetRuntime?.let { runtime ->
+                onProgress("Installing .NET ${runtime.version} runtime")
+                val runtimeZip = File(cacheDir, "dotnet-runtime-${runtime.version}-win-x64.zip")
+                if (!isPinnedFileVerified(runtimeZip, runtime.sha256)) {
+                    downloadFile(runtime.url, runtimeZip)
+                }
+                trackedPaths += installPinnedDotnetRuntime(runtime, gameDir, runtimeZip)
             }
 
             // 2. Download & stage any prerequisite extra repos (e.g., BaseMod for Slay the Spire)
@@ -584,6 +595,38 @@ object AccessibilityModInstaller {
             }
         }
         pruneEmptyDirectories(dir, stopAt)
+    }
+
+    internal fun dotnetRuntimeDestination(gameDir: File): File =
+        File(gameDir, "MelonLoader/Dependencies/dotnet")
+
+    internal fun isPinnedFileVerified(file: File, expectedSha256: String): Boolean =
+        file.isFile && expectedSha256.isNotBlank() &&
+            AgmWinetricks.sha256Hex(file).equals(expectedSha256.trim(), ignoreCase = true)
+
+    /**
+     * Verifies a downloaded portable .NET runtime against its pinned SHA-256 and extracts it
+     * into MelonLoader/Dependencies/dotnet, where MelonLoader 0.7.5 searches for hostfxr.dll.
+     */
+    internal fun installPinnedDotnetRuntime(
+        runtime: PinnedDotnetRuntime,
+        gameDir: File,
+        runtimeZip: File,
+    ): List<String> {
+        if (!isPinnedFileVerified(runtimeZip, runtime.sha256)) {
+            throw IllegalStateException(
+                ".NET ${runtime.version} runtime download did not match its pinned SHA-256",
+            )
+        }
+        val dest = dotnetRuntimeDestination(gameDir)
+        val extracted = extractZipTracking(runtimeZip, dest, gameDir)
+        val hasHostFxr = dest.walkTopDown().any {
+            it.isFile && it.name.equals("hostfxr.dll", ignoreCase = true)
+        }
+        if (!hasHostFxr) {
+            throw IllegalStateException(".NET ${runtime.version} runtime package has no hostfxr.dll")
+        }
+        return extracted
     }
 
     private fun stageDownloadedPayload(payload: File, destDir: File, manifestRoot: File): List<String> {

@@ -25,6 +25,12 @@ data class ExtraModRepo(
     val assetPattern: String,
 )
 
+data class PinnedDotnetRuntime(
+    val version: String,
+    val url: String,
+    val sha256: String,
+)
+
 data class AccessibilityModRecipe(
     val id: String,
     val gameName: String,
@@ -47,6 +53,8 @@ data class AccessibilityModRecipe(
     val userModsDir: String = "",
     /** For [ModLoaderType.LOVELY] recipes: the mod's top-level folder inside [userModsDir]. */
     val modFolder: String = "",
+    /** Pinned portable .NET runtime seeded into MelonLoader/Dependencies/dotnet. */
+    val dotnetRuntime: PinnedDotnetRuntime? = null,
 )
 
 object AccessibilityModRecipes {
@@ -104,6 +112,16 @@ object AccessibilityModRecipes {
                     sapiBridge = obj.optBoolean("sapiBridge", false),
                     userModsDir = obj.optString("userModsDir", "").trim(),
                     modFolder = obj.optString("modFolder", "").trim(),
+                    dotnetRuntime = obj.optJSONObject("dotnetRuntime")?.let { runtime ->
+                        val version = runtime.optString("version", "").trim()
+                        val url = runtime.optString("url", "").trim()
+                        val sha256 = runtime.optString("sha256", "").trim()
+                        if (version.isNotEmpty() && url.isNotEmpty() && sha256.isNotEmpty()) {
+                            PinnedDotnetRuntime(version, url, sha256)
+                        } else {
+                            null
+                        }
+                    },
                 ),
             )
         }

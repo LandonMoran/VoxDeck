@@ -91,7 +91,12 @@
       "modAssetPattern": "SuperAutoAccessibility.dll",
       "wineDllOverrides": "version=n,b;winhttp=n,b",
       "sapiBridge": true,
-      "notes": "Installs MelonLoader (0.7.3+ required for Unity 6) into the game folder and Super Auto Pets Accessibility into Mods. Uses Tolk/SAPI speech plus UnityA11y/AccessKit UI Automation through VoxDeck's Wine Access bridge (keeps UIA enabled). First game launch generates MelonLoader/Il2CppAssemblies and can take several minutes; the game window opens after generation finishes."
+      "dotnetRuntime": {
+        "version": "6.0.36",
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip",
+        "sha256": "c077ccc342c5571ceb7a3c06d1dfbc99b989ed5a6e0f3a0b0b450531c1259615"
+      },
+      "notes": "Installs MelonLoader (0.7.3+ required for Unity 6) into the game folder and Super Auto Pets Accessibility into Mods. Seeds Microsoft's pinned .NET 6.0.36 x64 portable runtime into MelonLoader/Dependencies/dotnet so MelonLoader's hostfxr loads. On first launch MelonLoader downloads Cpp2IL and Unity dependencies into MelonLoader/Dependencies/Il2CppAssemblyGenerator and generates MelonLoader/Il2CppAssemblies; this needs internet once and can take several minutes, and the game still launches without the mod if generation fails. Uses Tolk/SAPI speech plus UnityA11y/AccessKit UI Automation through VoxDeck's Wine Access bridge (keeps UIA enabled)."
     },
     {
       "id": "persona-4-golden-access",

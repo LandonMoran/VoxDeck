@@ -4,11 +4,15 @@ import app.gamenative.data.GameSource
 import app.gamenative.data.LibraryItem
 import java.io.File
 import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -413,6 +417,15 @@ class AccessibilityModsTest {
             overrides.any { it.substringBefore('=').trim().equals("uiautomationcore", ignoreCase = true) },
         )
         assertTrue(recipe.notes.contains("Il2CppAssemblies"))
+        val runtime = recipe.dotnetRuntime
+        assertNotNull(runtime)
+        assertEquals("6.0.36", runtime!!.version)
+        assertEquals(
+            "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip",
+            runtime.url,
+        )
+        assertEquals("c077ccc342c5571ceb7a3c06d1dfbc99b989ed5a6e0f3a0b0b450531c1259615", runtime.sha256)
+        assertEquals(64, runtime.sha256.length)
 
         val root = Files.createTempDirectory("voxdeck-sap-recipe").toFile()
         try {
@@ -421,6 +434,63 @@ class AccessibilityModsTest {
                 File(gameDir, "Mods").canonicalFile,
                 AccessibilityModInstaller.modDestinationDir(recipe, gameDir).canonicalFile,
             )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `pinned dotnet runtime verifies sha256 and seeds MelonLoader Dependencies dotnet`() {
+        val root = Files.createTempDirectory("voxdeck-sap-dotnet").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val zip = File(root, "dotnet-runtime-6.0.36-win-x64.zip")
+            ZipOutputStream(zip.outputStream()).use { zos ->
+                fun put(name: String, content: String) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(content.toByteArray())
+                    zos.closeEntry()
+                }
+                put("dotnet.exe", "host")
+                put("host/fxr/6.0.36/hostfxr.dll", "fxr")
+                put("shared/Microsoft.NETCore.App/6.0.36/System.Private.CoreLib.dll", "corelib")
+            }
+            val sha256 = MessageDigest.getInstance("SHA-256")
+                .digest(zip.readBytes())
+                .joinToString("") { "%02x".format(it) }
+            val runtime = PinnedDotnetRuntime(
+                version = "6.0.36",
+                url = "https://builds.dotnet.microsoft.com/dotnet/Runtime/6.0.36/dotnet-runtime-6.0.36-win-x64.zip",
+                sha256 = sha256,
+            )
+            assertEquals(
+                File(gameDir, "MelonLoader/Dependencies/dotnet").canonicalFile,
+                AccessibilityModInstaller.dotnetRuntimeDestination(gameDir).canonicalFile,
+            )
+
+            val tracked = AccessibilityModInstaller.installPinnedDotnetRuntime(runtime, gameDir, zip)
+            val dotnetDir = File(gameDir, "MelonLoader/Dependencies/dotnet")
+            assertTrue(File(dotnetDir, "host/fxr/6.0.36/hostfxr.dll").isFile)
+            assertTrue(
+                File(dotnetDir, "shared/Microsoft.NETCore.App/6.0.36/System.Private.CoreLib.dll").isFile,
+            )
+            assertTrue(tracked.contains("MelonLoader/Dependencies/dotnet/dotnet.exe"))
+            assertTrue(tracked.contains("MelonLoader/Dependencies/dotnet/host/fxr/6.0.36/hostfxr.dll"))
+            assertTrue(
+                tracked.contains(
+                    "MelonLoader/Dependencies/dotnet/shared/Microsoft.NETCore.App/6.0.36/System.Private.CoreLib.dll",
+                ),
+            )
+
+            val otherGame = File(root, "Other").apply { mkdirs() }
+            assertThrows(IllegalStateException::class.java) {
+                AccessibilityModInstaller.installPinnedDotnetRuntime(
+                    runtime.copy(sha256 = "0".repeat(64)),
+                    otherGame,
+                    zip,
+                )
+            }
+            assertFalse(File(otherGame, "MelonLoader/Dependencies/dotnet").exists())
         } finally {
             root.deleteRecursively()
         }
