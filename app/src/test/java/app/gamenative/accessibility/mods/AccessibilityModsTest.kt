@@ -410,6 +410,10 @@ class AccessibilityModsTest {
         assertEquals("GreenBeanGravy/SuperAutoAccessibility", recipe.modRepo)
         assertEquals("SuperAutoAccessibility.dll", recipe.modAssetPattern)
         assertEquals(listOf("Mods/TolkLibs"), recipe.bundledSpeechDirs)
+        assertEquals(
+            mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            recipe.melonPreferences,
+        )
         assertTrue(recipe.fexSequentialInterop)
         assertTrue(recipe.notes.contains("FEX/ARM64EC"))
         assertTrue(AccessibilityModRecipes.matchesAssetPattern("SuperAutoAccessibility.dll", recipe.modAssetPattern))
@@ -746,6 +750,7 @@ class AccessibilityModsTest {
         assertFalse(defaultRecipe.sapiBridge)
         assertFalse(defaultRecipe.fexSequentialInterop)
         assertTrue(defaultRecipe.bundledSpeechDirs.isEmpty())
+        assertTrue(defaultRecipe.melonPreferences.isEmpty())
         assertNull(defaultRecipe.wineIcu)
         assertNull(defaultRecipe.cpp2il)
     }
@@ -780,5 +785,132 @@ class AccessibilityModsTest {
 
         assertNotNull(BlindAccessibleCatalog.matchLibraryItem(steamItem, catalog))
         assertNotNull(BlindAccessibleCatalog.matchLibraryItem(gogItem, catalog))
+    }
+
+    @Test
+    fun `writeMelonPreferences creates file when missing`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-create").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+            assertNotNull(file)
+            assertEquals(
+                File(gameDir, "UserData/MelonPreferences.cfg").canonicalFile,
+                file!!.canonicalFile,
+            )
+            assertEquals(
+                "[SAPAccess]\nUseAccessibilityTree = false\n",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences updates only requested key and preserves existing content`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-update").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = File(gameDir, "UserData/MelonPreferences.cfg").apply {
+                parentFile.mkdirs()
+                writeText(
+                    """
+                    # User comment
+                    [OtherSection]
+                    UseAccessibilityTree = true
+                    Volume = 0.75
+
+                    [SAPAccess]
+                    SpeechRate = 1.5
+                    UseAccessibilityTree = true
+                    CustomFlag = "keep-me"
+
+                    [TrailingSection]
+                    Enabled = true
+                    """.trimIndent() + "\n",
+                    Charsets.UTF_8,
+                )
+            }
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                """
+                # User comment
+                [OtherSection]
+                UseAccessibilityTree = true
+                Volume = 0.75
+
+                [SAPAccess]
+                SpeechRate = 1.5
+                UseAccessibilityTree = false
+                CustomFlag = "keep-me"
+
+                [TrailingSection]
+                Enabled = true
+                """.trimIndent() + "\n",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences inserts missing key into existing section without touching other values`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-insert-key").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = File(gameDir, "UserData/MelonPreferences.cfg").apply {
+                parentFile.mkdirs()
+                writeText(
+                    "[SAPAccess]\nSpeechRate = 2.0\n\n[Other]\nFoo = bar\n",
+                    Charsets.UTF_8,
+                )
+            }
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                "[SAPAccess]\nSpeechRate = 2.0\nUseAccessibilityTree = false\n\n[Other]\nFoo = bar\n",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences appends missing section while keeping existing sections`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-append-section").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = File(gameDir, "UserData/MelonPreferences.cfg").apply {
+                parentFile.mkdirs()
+                writeText("[Other]\r\nFoo = bar\r\n", Charsets.UTF_8)
+            }
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                "[Other]\r\nFoo = bar\r\n\r\n[SAPAccess]\r\nUseAccessibilityTree = false\r\n",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
     }
 }

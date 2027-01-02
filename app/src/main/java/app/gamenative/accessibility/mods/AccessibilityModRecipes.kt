@@ -78,6 +78,8 @@ data class AccessibilityModRecipe(
     val fexSequentialInterop: Boolean = false,
     /** Speech DLL folders relative to the game folder that a mod fills on first launch. */
     val bundledSpeechDirs: List<String> = emptyList(),
+    /** MelonPreferences.cfg section -> key -> raw value pairs written on install. */
+    val melonPreferences: Map<String, Map<String, String>> = emptyMap(),
 )
 
 object AccessibilityModRecipes {
@@ -121,6 +123,26 @@ object AccessibilityModRecipes {
                 for (j in 0 until arr.length()) {
                     val dir = arr.optString(j, "").replace('\\', '/').trim().trim('/')
                     if (dir.isNotEmpty()) bundledSpeechDirs.add(dir)
+                }
+            }
+            val melonPreferences = LinkedHashMap<String, Map<String, String>>()
+            obj.optJSONObject("melonPreferences")?.let { prefsObj ->
+                val sections = prefsObj.keys()
+                while (sections.hasNext()) {
+                    val section = sections.next().trim()
+                    if (section.isEmpty()) continue
+                    val sectionObj = prefsObj.optJSONObject(section) ?: continue
+                    val entries = LinkedHashMap<String, String>()
+                    val keys = sectionObj.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next().trim()
+                        if (key.isEmpty()) continue
+                        val raw = sectionObj.opt(key)
+                        if (raw == null || raw === JSONObject.NULL) continue
+                        val value = raw.toString().trim()
+                        if (value.isNotEmpty()) entries[key] = value
+                    }
+                    if (entries.isNotEmpty()) melonPreferences[section] = entries
                 }
             }
             list.add(
@@ -178,6 +200,7 @@ object AccessibilityModRecipes {
                         }
                     },
                     bundledSpeechDirs = bundledSpeechDirs,
+                    melonPreferences = melonPreferences,
                     fexSequentialInterop = obj.optBoolean("fexSequentialInterop", false),
                 ),
             )

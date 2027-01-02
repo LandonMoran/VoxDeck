@@ -283,6 +283,10 @@ object AccessibilityModInstaller {
             val stagedMod = stageDownloadedPayload(modArchive, modDest.dir, modDest.trackRoot)
             if (modDest.inWinePrefix) prefixTrackedPaths += stagedMod else trackedPaths += stagedMod
 
+            if (recipe.melonPreferences.isNotEmpty()) {
+                writeMelonPreferences(gameDir, recipe.melonPreferences)
+            }
+
             // 4. Patch any bundled nvdaControllerClient32/64.dll or Tolk.dll with VoxDeck's bridge DLLs,
             // including speech folders such as Mods/TolkLibs that the mod fills on first launch.
             onProgress("Patching speech bridge DLLs")
@@ -900,6 +904,107 @@ object AccessibilityModInstaller {
             target.absolutePath, installedBytes.size, installedHash,
         )
         return true
+    }
+
+    internal fun melonPreferencesFile(gameDir: File): File =
+        File(gameDir, "UserData/MelonPreferences.cfg")
+
+    /**
+     * Writes the requested section/key/value entries into `<game>/UserData/MelonPreferences.cfg`,
+     * creating the file if needed and preserving every other line, key, and user value already in it.
+     */
+    internal fun writeMelonPreferences(
+        gameDir: File,
+        preferences: Map<String, Map<String, String>>,
+    ): File? {
+        if (preferences.isEmpty()) return null
+        val file = melonPreferencesFile(gameDir)
+        val existing = if (file.isFile) file.readText(Charsets.UTF_8) else null
+        val updated = updateMelonPreferencesText(existing, preferences)
+        if (existing != updated) {
+            file.parentFile?.mkdirs()
+            file.writeText(updated, Charsets.UTF_8)
+        }
+        return file
+    }
+
+    internal fun updateMelonPreferencesText(
+        existing: String?,
+        preferences: Map<String, Map<String, String>>,
+    ): String {
+        if (preferences.isEmpty()) return existing.orEmpty()
+        val lineSeparator = if (existing != null && existing.contains("\r\n")) "\r\n" else "\n"
+        val hadTrailingNewline = existing == null || existing.endsWith("\n") || existing.endsWith("\r\n")
+        val lines = if (existing.isNullOrEmpty()) {
+            mutableListOf()
+        } else {
+            existing.split(Regex("\r?\n")).toMutableList().also {
+                if (hadTrailingNewline && it.isNotEmpty() && it.last().isEmpty()) {
+                    it.removeAt(it.lastIndex)
+                }
+            }
+        }
+        val sectionHeaderRegex = Regex("""^[ \t]*\[([^\]]+)\][ \t]*(?:#.*)?$""")
+
+        for ((section, entries) in preferences) {
+            if (entries.isEmpty()) continue
+            var sectionStart = -1
+            var sectionEnd = lines.size
+            for (i in lines.indices) {
+                val match = sectionHeaderRegex.matchEntire(lines[i]) ?: continue
+                val name = match.groupValues[1].trim()
+                if (sectionStart == -1) {
+                    if (name == section) {
+                        sectionStart = i
+                    }
+                } else {
+                    sectionEnd = i
+                    break
+                }
+            }
+
+            if (sectionStart == -1) {
+                if (lines.isNotEmpty() && lines.last().isNotBlank()) {
+                    lines.add("")
+                }
+                lines.add("[$section]")
+                for ((key, value) in entries) {
+                    lines.add("$key = $value")
+                }
+                continue
+            }
+
+            var lastNonBlankInSection = sectionStart
+            for (i in sectionStart + 1 until sectionEnd) {
+                if (lines[i].isNotBlank()) {
+                    lastNonBlankInSection = i
+                }
+            }
+
+            val keysToInsert = mutableListOf<Pair<String, String>>()
+            for ((key, value) in entries) {
+                val keyRegex = Regex("""^([ \t]*)(?:"${Regex.escape(key)}"|${Regex.escape(key)})[ \t]*=.*$""")
+                var found = false
+                for (i in sectionStart + 1 until sectionEnd) {
+                    val match = keyRegex.matchEntire(lines[i]) ?: continue
+                    val indent = match.groupValues[1]
+                    lines[i] = "$indent$key = $value"
+                    found = true
+                    break
+                }
+                if (!found) {
+                    keysToInsert.add(key to value)
+                }
+            }
+
+            if (keysToInsert.isNotEmpty()) {
+                val insertAt = lastNonBlankInSection + 1
+                lines.addAll(insertAt, keysToInsert.map { (key, value) -> "$key = $value" })
+            }
+        }
+
+        val joined = lines.joinToString(lineSeparator)
+        return if (hadTrailingNewline && joined.isNotEmpty()) joined + lineSeparator else joined
     }
 
     private fun cpp2ilConfigText(existing: String?, dumperVersion: String): String {

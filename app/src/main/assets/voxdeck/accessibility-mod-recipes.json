@@ -90,6 +90,11 @@
       "modRepo": "GreenBeanGravy/SuperAutoAccessibility",
       "modAssetPattern": "SuperAutoAccessibility.dll",
       "bundledSpeechDirs": ["Mods/TolkLibs"],
+      "melonPreferences": {
+        "SAPAccess": {
+          "UseAccessibilityTree": "false"
+        }
+      },
       "fexSequentialInterop": true,
       "wineDllOverrides": "version=n,b;winhttp=n,b",
       "sapiBridge": true,
