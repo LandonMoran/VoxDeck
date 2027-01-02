@@ -4,6 +4,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.winlator.container.Container
 import java.io.File
 import java.nio.file.Files
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -125,7 +126,63 @@ class WineEnvVarFixTest {
         assertTrue(container.envVars.contains("WINEESYNC=1"))
         assertTrue(container.envVars.contains("DOTNET_EnableWriteXorExecute=0"))
         assertTrue(container.envVars.contains("DOTNET_PROCESSOR_COUNT=1"))
+        assertTrue(container.envVars.contains("WINEDLLOVERRIDES=tabtip.exe=d"))
         assertTrue(configFile.exists())
+    }
+
+    @Test
+    fun apply_superAutoPetsFix_mergesTabtipOffWithExistingDllOverrides() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val container = createContainer("c6", "WINEDLLOVERRIDES=version=n,b;winhttp=n,b")
+        val configFile = container.configFile
+        if (configFile.exists()) {
+            configFile.delete()
+        }
+
+        val result = STEAM_Fix_1714040.apply(
+            context = context,
+            gameId = "1714040",
+            installPath = "",
+            installPathWindows = "",
+            container = container,
+        )
+
+        assertTrue(result)
+        val envVars = com.winlator.core.envvars.EnvVars(container.envVars)
+        assertEquals("version=n,b;winhttp=n,b;tabtip.exe=d", envVars.get("WINEDLLOVERRIDES"))
+        assertTrue(configFile.exists())
+    }
+
+    @Test
+    fun apply_superAutoPetsFix_keepsSingleTabtipOffOverride() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val container = createContainer("c7", "WINEDLLOVERRIDES=tabtip.exe=d;winhttp=n,b")
+        val configFile = container.configFile
+        if (configFile.exists()) {
+            configFile.delete()
+        }
+
+        val result = STEAM_Fix_1714040.apply(
+            context = context,
+            gameId = "1714040",
+            installPath = "",
+            installPathWindows = "",
+            container = container,
+        )
+
+        assertTrue(result)
+        val envVars = com.winlator.core.envvars.EnvVars(container.envVars)
+        assertEquals("tabtip.exe=d;winhttp=n,b", envVars.get("WINEDLLOVERRIDES"))
+    }
+
+    @Test
+    fun ensureTabtipDisabled_replacesOtherTabtipModeAndKeepsOtherNames() {
+        assertEquals(
+            "winhttp=n,b;foo=n;tabtip.exe=d",
+            ensureTabtipDisabled("winhttp=n,b;tabtip.exe,foo=n"),
+        )
+        assertEquals("winhttp=n,b;tabtip.exe=d", ensureTabtipDisabled("winhttp=n,b;*tabtip.exe.dll=n,b"))
+        assertEquals("tabtip.exe=d", ensureTabtipDisabled(""))
     }
 
     @Test
