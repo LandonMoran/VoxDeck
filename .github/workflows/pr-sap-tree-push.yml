@@ -1,0 +1,27 @@
+name: Import Super Auto Pets tree-off fix branch
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-sap-tree-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream main and push branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git main:refs/remotes/upstream/main
+          curl -fsSL "https://ayaya.beauty/-/file/Lxon2.bin" -o /tmp/sap-tree.bundle
+          echo "355f6edfbf552d93eb12533ff69295d0068a3b23  /tmp/sap-tree.bundle" | sha1sum -c -
+          git bundle verify /tmp/sap-tree.bundle
+          git fetch /tmp/sap-tree.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap-tree
+          test "$(git rev-parse refs/remotes/bundle/sap-tree)" = "457f1b5fed4b9cec45329be934cb24c31b653018"
+          git push origin refs/remotes/bundle/sap-tree:refs/heads/feat/super-auto-pets-access
