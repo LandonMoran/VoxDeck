@@ -1,0 +1,30 @@
+name: Import Super Auto Pets tabtip and MelonLoader launch speech branches
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-tabtip-speech-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch prerequisite and push branches
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git refs/heads/main:refs/remotes/upstream/main
+          test "$(git rev-parse 3aa83d17e4b99d8c2daf3a26306ad6ae6ab0c081^{commit})" = "3aa83d17e4b99d8c2daf3a26306ad6ae6ab0c081"
+          curl -fsSL "https://ayaya.beauty/-/file/BxpG7.bin" -o /tmp/sap-tabtip-speech.bundle
+          echo "86d8b25de5b9d473e668fd4f95d1958321ae4bcf  /tmp/sap-tabtip-speech.bundle" | sha1sum -c -
+          git bundle verify /tmp/sap-tabtip-speech.bundle
+          git fetch /tmp/sap-tabtip-speech.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap refs/heads/feat/melonloader-launch-speech:refs/remotes/bundle/speech
+          test "$(git rev-parse refs/remotes/bundle/sap)" = "a312dde2805a3cb4f6abd8cca693caf09b0c3458"
+          test "$(git rev-parse refs/remotes/bundle/speech)" = "119bfeea5c9c7435187b685bff2b18190ee59f08"
+          git push --force origin refs/remotes/bundle/sap:refs/heads/feat/super-auto-pets-access
+          git push --force origin refs/remotes/bundle/speech:refs/heads/feat/melonloader-launch-speech
