@@ -739,6 +739,14 @@ class AccessibilityModsTest {
         assertTrue(balatro!!.sapiBridge)
         assertTrue(superAutoPets!!.sapiBridge)
         assertEquals(
+            mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            superAutoPets.melonPreferences,
+        )
+        assertEquals(
+            setOf("super-auto-pets-access"),
+            recipes.filter { it.melonPreferences.isNotEmpty() }.map { it.id }.toSet(),
+        )
+        assertEquals(
             "Only Tolk recipes should opt in to the SAPI bridge",
             setOf("balatro-blindfold", "super-auto-pets-access"),
             recipes.filter { it.sapiBridge }.map { it.id }.toSet(),
@@ -909,6 +917,141 @@ class AccessibilityModsTest {
                 "[Other]\r\nFoo = bar\r\n\r\n[SAPAccess]\r\nUseAccessibilityTree = false\r\n",
                 file.readText(Charsets.UTF_8),
             )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences keeps hand-edited false inline comments and backup untouched`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-hand-edit").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val userData = File(gameDir, "UserData").apply { mkdirs() }
+            val original = """
+                # Landon's hand edit
+                [Other]
+                Volume = 0.75 # quiet
+
+                [SAPAccess]
+                SpeechRate = 1.5 # faster
+                UseAccessibilityTree = false # keep this comment
+                CustomFlag = "keep-me"
+            """.trimIndent() + "\n"
+            val file = File(userData, "MelonPreferences.cfg").apply { writeText(original, Charsets.UTF_8) }
+            val backup = File(userData, "MelonPreferences.cfg.bak").apply {
+                writeText("[SAPAccess]\nUseAccessibilityTree = true\n", Charsets.UTF_8)
+            }
+            val backupText = backup.readText(Charsets.UTF_8)
+            val beforeModified = file.lastModified()
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(original, file.readText(Charsets.UTF_8))
+            assertEquals(backupText, backup.readText(Charsets.UTF_8))
+            assertEquals(beforeModified, file.lastModified())
+            assertEquals(1, Regex("(?m)^\\[SAPAccess\\]$").findAll(file.readText()).count())
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences preserves inline comment when changing user value`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-comment").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = File(gameDir, "UserData/MelonPreferences.cfg").apply {
+                parentFile.mkdirs()
+                writeText(
+                    "[SAPAccess]\nUseAccessibilityTree = true # user note\nOther = \"a#b\" # keep\n",
+                    Charsets.UTF_8,
+                )
+            }
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                "[SAPAccess]\nUseAccessibilityTree = false # user note\nOther = \"a#b\" # keep\n",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences handles BOM single-quoted key and no trailing newline`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-bom").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val file = File(gameDir, "UserData/MelonPreferences.cfg").apply {
+                parentFile.mkdirs()
+                writeText(
+                    "\uFEFF[SAPAccess]\r\n'UseAccessibilityTree'=True # note\r\nOther = 2",
+                    Charsets.UTF_8,
+                )
+            }
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                "\uFEFF[SAPAccess]\r\n'UseAccessibilityTree'=false # note\r\nOther = 2",
+                file.readText(Charsets.UTF_8),
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `writeMelonPreferences creates section in empty file and keeps no-newline ending when appending`() {
+        assertEquals(
+            "[SAPAccess]\nUseAccessibilityTree = false\n",
+            AccessibilityModInstaller.updateMelonPreferencesText(
+                "",
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            ),
+        )
+        assertEquals(
+            "[Other]\nFoo = bar\n\n[SAPAccess]\nUseAccessibilityTree = false",
+            AccessibilityModInstaller.updateMelonPreferencesText(
+                "[Other]\nFoo = bar",
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            ),
+        )
+    }
+
+    @Test
+    fun `writeMelonPreferences creates config beside an existing backup`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prefs-new-with-bak").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val userData = File(gameDir, "UserData").apply { mkdirs() }
+            val backup = File(userData, "MelonPreferences.cfg.bak").apply {
+                writeText("[SAPAccess]\nUseAccessibilityTree = true\n", Charsets.UTF_8)
+            }
+            val backupText = backup.readText(Charsets.UTF_8)
+
+            AccessibilityModInstaller.writeMelonPreferences(
+                gameDir,
+                mapOf("SAPAccess" to mapOf("UseAccessibilityTree" to "false")),
+            )
+
+            assertEquals(
+                "[SAPAccess]\nUseAccessibilityTree = false\n",
+                File(userData, "MelonPreferences.cfg").readText(Charsets.UTF_8),
+            )
+            assertEquals(backupText, backup.readText(Charsets.UTF_8))
         } finally {
             root.deleteRecursively()
         }

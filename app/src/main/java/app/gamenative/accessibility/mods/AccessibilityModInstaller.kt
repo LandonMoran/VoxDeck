@@ -928,17 +928,107 @@ object AccessibilityModInstaller {
         return file
     }
 
+    private data class MelonPreferenceLine(
+        val key: String,
+        val prefix: String,
+        val leadingWhitespace: String,
+        val value: String,
+        val trailingComment: String,
+    )
+
+    private fun parseMelonPreferenceLine(line: String): MelonPreferenceLine? {
+        val firstNonWhitespace = line.indexOfFirst { it != ' ' && it != '\t' }
+        if (firstNonWhitespace < 0) return null
+        val trimmedStart = line.substring(firstNonWhitespace)
+        if (trimmedStart.startsWith("#") || trimmedStart.startsWith("[")) return null
+
+        val eqIndex = findEqualsOutsideQuotes(line, firstNonWhitespace) ?: return null
+        val keyToken = line.substring(firstNonWhitespace, eqIndex).trimEnd(' ', '\t')
+        if (keyToken.isEmpty()) return null
+        val key = when {
+            keyToken.length >= 2 && keyToken.first() == '"' && keyToken.last() == '"' ->
+                keyToken.substring(1, keyToken.length - 1)
+            keyToken.length >= 2 && keyToken.first() == '\'' && keyToken.last() == '\'' ->
+                keyToken.substring(1, keyToken.length - 1)
+            keyToken.any { it == '"' || it == '\'' || it == ' ' || it == '\t' || it == '#' } -> return null
+            else -> keyToken
+        }
+        val afterEquals = line.substring(eqIndex + 1)
+        val commentIndex = findInlineCommentStart(afterEquals)
+        val valueAndSpacing = afterEquals.substring(0, commentIndex)
+        val leading = valueAndSpacing.takeWhile { it == ' ' || it == '\t' }
+        val value = valueAndSpacing.trim()
+        if (value.isEmpty()) return null
+        val trailingSpacing = valueAndSpacing.substring(leading.length + value.length)
+        return MelonPreferenceLine(
+            key = key,
+            prefix = line.substring(0, eqIndex + 1),
+            leadingWhitespace = leading,
+            value = value,
+            trailingComment = trailingSpacing + afterEquals.substring(commentIndex),
+        )
+    }
+
+    private fun findEqualsOutsideQuotes(line: String, start: Int): Int? {
+        var quote: Char? = null
+        var i = start
+        while (i < line.length) {
+            val c = line[i]
+            if (quote != null) {
+                if (c == '\\' && i + 1 < line.length) {
+                    i += 2
+                    continue
+                }
+                if (c == quote) quote = null
+            } else when (c) {
+                '"', '\'' -> quote = c
+                '=' -> return i
+            }
+            i++
+        }
+        return null
+    }
+
+    private fun findInlineCommentStart(text: String): Int {
+        var quote: Char? = null
+        var i = 0
+        while (i < text.length) {
+            val c = text[i]
+            if (quote != null) {
+                if (c == '\\' && i + 1 < text.length) {
+                    i += 2
+                    continue
+                }
+                if (c == quote) quote = null
+            } else when (c) {
+                '"', '\'' -> quote = c
+                '#' -> return i
+            }
+            i++
+        }
+        return text.length
+    }
+
+    private fun sameMelonPreferenceValue(existing: String, desired: String): Boolean {
+        if (existing == desired) return true
+        val existingBool = existing.equals("true", ignoreCase = true) || existing.equals("false", ignoreCase = true)
+        val desiredBool = desired.equals("true", ignoreCase = true) || desired.equals("false", ignoreCase = true)
+        return existingBool && desiredBool && existing.equals(desired, ignoreCase = true)
+    }
+
     internal fun updateMelonPreferencesText(
         existing: String?,
         preferences: Map<String, Map<String, String>>,
     ): String {
         if (preferences.isEmpty()) return existing.orEmpty()
-        val lineSeparator = if (existing != null && existing.contains("\r\n")) "\r\n" else "\n"
-        val hadTrailingNewline = existing == null || existing.endsWith("\n") || existing.endsWith("\r\n")
-        val lines = if (existing.isNullOrEmpty()) {
+        val bom = if (existing != null && existing.startsWith("\uFEFF")) "\uFEFF" else ""
+        val body = if (bom.isEmpty()) existing else existing!!.substring(1)
+        val lineSeparator = if (body != null && body.contains("\r\n")) "\r\n" else "\n"
+        val hadTrailingNewline = body == null || body.isEmpty() || body.endsWith("\n")
+        val lines = if (body.isNullOrEmpty()) {
             mutableListOf()
         } else {
-            existing.split(Regex("\r?\n")).toMutableList().also {
+            body.split(Regex("\r?\n")).toMutableList().also {
                 if (hadTrailingNewline && it.isNotEmpty() && it.last().isEmpty()) {
                     it.removeAt(it.lastIndex)
                 }
@@ -983,12 +1073,13 @@ object AccessibilityModInstaller {
 
             val keysToInsert = mutableListOf<Pair<String, String>>()
             for ((key, value) in entries) {
-                val keyRegex = Regex("""^([ \t]*)(?:"${Regex.escape(key)}"|${Regex.escape(key)})[ \t]*=.*$""")
                 var found = false
                 for (i in sectionStart + 1 until sectionEnd) {
-                    val match = keyRegex.matchEntire(lines[i]) ?: continue
-                    val indent = match.groupValues[1]
-                    lines[i] = "$indent$key = $value"
+                    val parsed = parseMelonPreferenceLine(lines[i]) ?: continue
+                    if (parsed.key != key) continue
+                    if (!sameMelonPreferenceValue(parsed.value, value)) {
+                        lines[i] = "${parsed.prefix}${parsed.leadingWhitespace}$value${parsed.trailingComment}"
+                    }
                     found = true
                     break
                 }
@@ -1004,7 +1095,8 @@ object AccessibilityModInstaller {
         }
 
         val joined = lines.joinToString(lineSeparator)
-        return if (hadTrailingNewline && joined.isNotEmpty()) joined + lineSeparator else joined
+        val result = if (hadTrailingNewline && joined.isNotEmpty()) joined + lineSeparator else joined
+        return bom + result
     }
 
     private fun cpp2ilConfigText(existing: String?, dumperVersion: String): String {
