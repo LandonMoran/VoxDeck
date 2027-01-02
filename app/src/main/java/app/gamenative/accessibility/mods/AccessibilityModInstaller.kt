@@ -18,6 +18,7 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.zip.ZipInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -232,6 +233,28 @@ object AccessibilityModInstaller {
                     downloadFile(dumper.pluginUrl, pluginDll)
                 }
                 trackedPaths += installPinnedCpp2Il(dumper, gameDir, dumperZip, pluginDll)
+            }
+
+            // 1e. Pre-seed pinned Il2CppInterop assemblies when GameAssembly.dll matches, so
+            // MelonLoader skips Il2CppInterop generation on device.
+            recipe.prebuiltInterop?.let { interop ->
+                if (!prebuiltInteropMatchesGameAssembly(interop, gameDir)) {
+                    Timber.w(
+                        "[VoxDeckMods] GameAssembly.dll in %s does not match the pinned prebuilt Il2CppInterop for %s; leaving generation to MelonLoader",
+                        gameDir, recipe.id,
+                    )
+                } else {
+                    onProgress("Installing pinned Il2CppInterop assemblies")
+                    val interopZip = File(cacheDir, "il2cppinterop-${interop.gameAssemblySha512.take(16).lowercase()}.zip")
+                    if (!isPinnedFileVerified(interopZip, interop.sha256)) {
+                        downloadFile(interop.url, interopZip)
+                    }
+                    val unityDepsZip = File(cacheDir, "unitydependencies-${interop.unityVersion}.zip")
+                    if (!isPinnedFileVerified(unityDepsZip, interop.unityDependenciesSha256)) {
+                        downloadFile(interop.unityDependenciesUrl, unityDepsZip)
+                    }
+                    trackedPaths += installPinnedPrebuiltInterop(interop, gameDir, interopZip, unityDepsZip)
+                }
             }
 
             // 2. Download & stage any prerequisite extra repos (e.g., BaseMod for Slay the Spire)
@@ -752,6 +775,97 @@ object AccessibilityModInstaller {
         tracked += manifestRelativePath(gameDir, configFile)
         return tracked.toList()
     }
+
+    internal fun il2CppAssembliesDir(gameDir: File): File =
+        File(gameDir, "MelonLoader/Il2CppAssemblies")
+
+    internal fun unityDependenciesDir(gameDir: File): File =
+        File(cpp2ilGeneratorDir(gameDir), "UnityDependencies")
+
+    internal fun findGameAssembly(gameDir: File): File? =
+        gameDir.listFiles()?.firstOrNull { it.isFile && it.name.equals("GameAssembly.dll", ignoreCase = true) }
+
+    internal fun sha512UpperHex(file: File): String =
+        MessageDigest.getInstance("SHA-512").digest(file.readBytes()).joinToString("") { "%02X".format(it) }
+
+    /** True when the installed GameAssembly.dll is the build the pinned prebuilt interop was generated for. */
+    internal fun prebuiltInteropMatchesGameAssembly(interop: PinnedPrebuiltInterop, gameDir: File): Boolean {
+        val gameAssembly = findGameAssembly(gameDir) ?: return false
+        return sha512UpperHex(gameAssembly).equals(interop.gameAssemblySha512.trim(), ignoreCase = true)
+    }
+
+    /**
+     * Verifies the pinned prebuilt Il2CppInterop and UnityDependencies archives, extracts the
+     * assemblies into MelonLoader/Il2CppAssemblies, and writes GameAssemblyHash, UnityVersion
+     * and OldFiles into Config.cfg so MelonLoader 0.7.5 reports the assembly as up to date.
+     */
+    internal fun installPinnedPrebuiltInterop(
+        interop: PinnedPrebuiltInterop,
+        gameDir: File,
+        interopZip: File,
+        unityDependenciesZip: File,
+    ): List<String> {
+        if (!isPinnedFileVerified(interopZip, interop.sha256)) {
+            throw IllegalStateException("Prebuilt Il2CppInterop archive did not match its pinned SHA-256")
+        }
+        if (!isPinnedFileVerified(unityDependenciesZip, interop.unityDependenciesSha256)) {
+            throw IllegalStateException(
+                "UnityDependencies ${interop.unityVersion} archive did not match its pinned SHA-256",
+            )
+        }
+        val configFile = cpp2ilConfigFile(gameDir)
+        val existingConfig = if (configFile.isFile) configFile.readText() else null
+        if (existingConfig == null) {
+            throw IllegalStateException("Config.cfg is missing; install the pinned Cpp2IL seed before prebuilt Il2CppInterop")
+        }
+
+        val assembliesDir = il2CppAssembliesDir(gameDir)
+        if (assembliesDir.exists()) assembliesDir.deleteRecursively()
+        val tracked = LinkedHashSet<String>()
+        tracked += extractZipTracking(interopZip, assembliesDir, gameDir)
+        val nested = assembliesDir.walkTopDown().firstOrNull { it != assembliesDir && it.isDirectory }
+        if (nested != null) {
+            throw IllegalStateException("Prebuilt Il2CppInterop archive must be flat; found folder ${nested.name}")
+        }
+        val seededFiles = assembliesDir.listFiles().orEmpty().filter { it.isFile }.map { it.name }.sorted()
+        if (seededFiles.isEmpty()) {
+            throw IllegalStateException("Prebuilt Il2CppInterop archive is empty")
+        }
+
+        val depsDir = unityDependenciesDir(gameDir)
+        if (depsDir.exists()) depsDir.deleteRecursively()
+        tracked += extractZipTracking(unityDependenciesZip, depsDir, gameDir)
+        if (depsDir.walkTopDown().none { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }) {
+            throw IllegalStateException("UnityDependencies ${interop.unityVersion} archive has no DLLs")
+        }
+
+        configFile.writeText(prebuiltInteropConfigText(existingConfig, interop, seededFiles))
+        tracked += manifestRelativePath(gameDir, configFile)
+        return tracked.toList()
+    }
+
+    private fun prebuiltInteropConfigText(
+        existing: String,
+        interop: PinnedPrebuiltInterop,
+        oldFiles: List<String>,
+    ): String {
+        var text = upsertConfigValue(existing, "GameAssemblyHash", tomlString(interop.gameAssemblySha512.trim().uppercase()))
+        text = upsertConfigValue(text, "UnityVersion", tomlString(interop.unityVersion.trim()))
+        return upsertConfigValue(text, "OldFiles", tomlStringArray(oldFiles))
+    }
+
+    private fun upsertConfigValue(text: String, key: String, tomlValue: String): String {
+        val line = "$key = $tomlValue"
+        val regex = Regex("""(?m)^[ \t]*"?${Regex.escape(key)}"?[ \t]*=.*$""")
+        if (regex.containsMatchIn(text)) return regex.replace(text) { line }
+        return text.trimEnd() + "\n" + line + "\n"
+    }
+
+    private fun tomlString(value: String): String =
+        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    private fun tomlStringArray(values: List<String>): String =
+        "[" + values.joinToString(", ") { tomlString(it) } + "]"
 
     private fun cpp2ilConfigText(existing: String?, dumperVersion: String): String {
         if (existing != null) {

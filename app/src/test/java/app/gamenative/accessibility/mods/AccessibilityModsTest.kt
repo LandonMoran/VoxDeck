@@ -699,6 +699,135 @@ class AccessibilityModsTest {
         }
     }
 
+    @Test
+    fun `parses optional prebuilt interop pin and leaves it null by default`() {
+        val recipes = AccessibilityModRecipes.parseJson(
+            """{"recipes":[
+                {"id":"plain","gameName":"Plain","modRepo":"a/b","modAssetPattern":"*.zip"},
+                {"id":"seeded","gameName":"Seeded","steamAppId":1,"modRepo":"a/b","modAssetPattern":"*.zip",
+                 "prebuiltInterop":{"url":"https://example.invalid/interop.zip","sha256":"abc",
+                   "gameAssemblySha512":"DEF","unityVersion":"6000.3.28",
+                   "unityDependenciesUrl":"https://example.invalid/Managed.zip","unityDependenciesSha256":"ghi"}}
+            ]}""",
+        )
+        assertNull(recipes.first { it.id == "plain" }.prebuiltInterop)
+        assertEquals(
+            PinnedPrebuiltInterop(
+                url = "https://example.invalid/interop.zip",
+                sha256 = "abc",
+                gameAssemblySha512 = "DEF",
+                unityVersion = "6000.3.28",
+                unityDependenciesUrl = "https://example.invalid/Managed.zip",
+                unityDependenciesSha256 = "ghi",
+            ),
+            recipes.first { it.id == "seeded" }.prebuiltInterop,
+        )
+        val incomplete = AccessibilityModRecipes.parseJson(
+            """{"recipes":[{"id":"bad","gameName":"Bad","modRepo":"a/b","prebuiltInterop":{"url":"https://example.invalid/i.zip"}}]}""",
+        ).single()
+        assertNull(incomplete.prebuiltInterop)
+    }
+
+    @Test
+    fun `prebuilt interop seeds assemblies and hash-gated config when GameAssembly matches`() {
+        val root = Files.createTempDirectory("voxdeck-sap-prebuilt-interop").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            val gameAssembly = File(gameDir, "GameAssembly.dll").apply { writeText("game-assembly-bytes") }
+            val gameAssemblyHash = MessageDigest.getInstance("SHA-512").digest(gameAssembly.readBytes())
+                .joinToString("") { "%02X".format(it) }
+            assertEquals(gameAssemblyHash, AccessibilityModInstaller.sha512UpperHex(gameAssembly))
+            assertEquals(gameAssembly, AccessibilityModInstaller.findGameAssembly(gameDir))
+
+            val interopZip = File(root, "interop.zip")
+            ZipOutputStream(interopZip.outputStream()).use { zos ->
+                for ((name, body) in listOf(
+                    "Assembly-CSharp.dll" to "game-interop",
+                    "Il2Cppmscorlib.dll" to "corlib-interop",
+                    "MethodAddressToToken.db" to "token-map",
+                )) {
+                    zos.putNextEntry(ZipEntry(name))
+                    zos.write(body.toByteArray())
+                    zos.closeEntry()
+                }
+            }
+            val unityZip = File(root, "Managed.zip")
+            ZipOutputStream(unityZip.outputStream()).use { zos ->
+                zos.putNextEntry(ZipEntry("UnityEngine.CoreModule.dll"))
+                zos.write("unity-lib".toByteArray())
+                zos.closeEntry()
+            }
+            val genDir = File(gameDir, "MelonLoader/Dependencies/Il2CppAssemblyGenerator").apply { mkdirs() }
+            val config = File(genDir, "Config.cfg")
+            config.writeText(
+                """
+                [Il2CppAssemblyGenerator]
+                GameAssemblyHash = ""
+                DeobfuscationRegex = ""
+                UnityVersion = "0.0.0.0"
+                DumperVersion = "2022.1.0-pre-release.21"
+                DumperSCRSVersion = "2022.1.0-pre-release.21"
+                OldFiles = []
+                """.trimIndent() + "\n",
+            )
+            val interop = PinnedPrebuiltInterop(
+                url = "https://example.invalid/interop.zip",
+                sha256 = sha256Hex(interopZip.readBytes()),
+                gameAssemblySha512 = gameAssemblyHash,
+                unityVersion = "6000.3.28",
+                unityDependenciesUrl = "https://example.invalid/Managed.zip",
+                unityDependenciesSha256 = sha256Hex(unityZip.readBytes()),
+            )
+            assertTrue(AccessibilityModInstaller.prebuiltInteropMatchesGameAssembly(interop, gameDir))
+            assertTrue(
+                AccessibilityModInstaller.prebuiltInteropMatchesGameAssembly(
+                    interop.copy(gameAssemblySha512 = gameAssemblyHash.lowercase()),
+                    gameDir,
+                ),
+            )
+
+            val tracked = AccessibilityModInstaller.installPinnedPrebuiltInterop(interop, gameDir, interopZip, unityZip)
+
+            val assembliesDir = AccessibilityModInstaller.il2CppAssembliesDir(gameDir)
+            assertEquals("game-interop", File(assembliesDir, "Assembly-CSharp.dll").readText())
+            assertEquals("corlib-interop", File(assembliesDir, "Il2Cppmscorlib.dll").readText())
+            assertEquals("token-map", File(assembliesDir, "MethodAddressToToken.db").readText())
+            assertEquals(
+                "unity-lib",
+                File(AccessibilityModInstaller.unityDependenciesDir(gameDir), "UnityEngine.CoreModule.dll").readText(),
+            )
+            val updated = config.readText()
+            assertTrue(updated.contains("GameAssemblyHash = \"$gameAssemblyHash\""))
+            assertTrue(updated.contains("UnityVersion = \"6000.3.28\""))
+            assertTrue(updated.contains("DumperVersion = \"2022.1.0-pre-release.21\""))
+            assertTrue(
+                updated.contains(
+                    "OldFiles = [\"Assembly-CSharp.dll\", \"Il2Cppmscorlib.dll\", \"MethodAddressToToken.db\"]",
+                ),
+            )
+            assertFalse(updated.contains("OldFiles = []"))
+            assertTrue(tracked.contains("MelonLoader/Il2CppAssemblies/Assembly-CSharp.dll"))
+            assertTrue(
+                tracked.contains(
+                    "MelonLoader/Dependencies/Il2CppAssemblyGenerator/UnityDependencies/UnityEngine.CoreModule.dll",
+                ),
+            )
+            assertTrue(tracked.contains("MelonLoader/Dependencies/Il2CppAssemblyGenerator/Config.cfg"))
+
+            gameAssembly.writeText("different-game-assembly")
+            assertFalse(AccessibilityModInstaller.prebuiltInteropMatchesGameAssembly(interop, gameDir))
+            assertNull(AccessibilityModInstaller.findGameAssembly(File(root, "Other Game").apply { mkdirs() }))
+
+            val tamperedZip = File(root, "tampered.zip")
+            tamperedZip.writeBytes(interopZip.readBytes() + byteArrayOf(1))
+            assertThrows(IllegalStateException::class.java) {
+                AccessibilityModInstaller.installPinnedPrebuiltInterop(interop, gameDir, tamperedZip, unityZip)
+            }
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
     private fun writeTarXz(file: File, entries: Map<String, ByteArray>) {
         XZCompressorOutputStream(file.outputStream()).use { xz ->
             TarArchiveOutputStream(xz).use { tar ->
