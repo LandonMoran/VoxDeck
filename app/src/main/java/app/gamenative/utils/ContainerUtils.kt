@@ -1020,6 +1020,21 @@ object ContainerUtils {
             .getOrDefault(Container.RUNTIME_WINE)
     }
 
+    /**
+     * DXVK wrapper and config for a newly created container: the wrapper id [Container.DEFAULT_DXWRAPPER]
+     * and the config from the GPU defaults that [setContainerDefaults] writes to [DefaultVersion]
+     * (Mali: version async-1.10.3, async 1, asyncCache 0). Does not read PrefManager, so a driver
+     * picked for another container cannot leak into a new container.
+     */
+    internal fun defaultDxvkForNewContainer(): Pair<String, String> {
+        val config = KeyValueSet(Container.DEFAULT_DXWRAPPERCONFIG)
+            .put("version", DefaultVersion.DXVK)
+            .put("async", DefaultVersion.ASYNC)
+            .put("asyncCache", DefaultVersion.ASYNC_CACHE)
+            .put("vkd3dVersion", DefaultVersion.VKD3D)
+        return Container.DEFAULT_DXWRAPPER to config.toString()
+    }
+
     private fun createNewContainer(
         context: Context,
         appId: String,
@@ -1134,11 +1149,14 @@ object ContainerUtils {
         }
         Timber.d("Prepared container drives: $drives")
 
-        // Prepare container data with default DX wrapper to start
+        // Prepare container data with the GPU's default DX wrapper and DXVK config. Do not copy
+        // PrefManager.dxWrapper / dxWrapperConfig: they can hold a driver picked for another
+        // container, which must not become the default for a new container.
+        val (gpuDefaultDxWrapper, gpuDefaultDxWrapperConfig) = defaultDxvkForNewContainer()
         val initialDxWrapper = if (customConfig?.dxwrapper != null) {
             customConfig.dxwrapper
         } else {
-            PrefManager.dxWrapper // Use default until we get the real version
+            gpuDefaultDxWrapper
         }
 
         // Set up data for container creation
@@ -1271,7 +1289,7 @@ object ContainerUtils {
                 displayServer = PrefManager.displayServer,
                 sfCompatMode = PrefManager.sfCompatMode,
                 dxwrapper = initialDxWrapper,
-                dxwrapperConfig = PrefManager.dxWrapperConfig,
+                dxwrapperConfig = gpuDefaultDxWrapperConfig,
                 audioDriver = PrefManager.audioDriver,
                 pulseaudioLowLatency = PrefManager.pulseaudioLowLatency,
                 micEnabled = PrefManager.micEnabled,
