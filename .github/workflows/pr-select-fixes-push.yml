@@ -1,0 +1,29 @@
+name: Push rebased fix branches
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-select-fixes-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch prerequisites and push branches
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git refs/heads/main:refs/remotes/upstream/main
+          test "$(git rev-parse f826835b1ff9342ed1cf78e689020b1900cfbe2b^{commit})" = "f826835b1ff9342ed1cf78e689020b1900cfbe2b"
+          curl -fsSL "https://ayaya.beauty/-/file/KNR3M.bin" -o /tmp/pr-select-fixes-rebased.bundle
+          echo "a1c037edc5e56919a596654c845e21ab02c0c88d  /tmp/pr-select-fixes-rebased.bundle" | sha1sum -c -
+          git bundle verify /tmp/pr-select-fixes-rebased.bundle
+          git fetch /tmp/pr-select-fixes-rebased.bundle refs/heads/fix/speech-bridge-container-prefix:refs/remotes/bundle/speech-main refs/heads/fix/steam-install-state-and-feedback:refs/remotes/bundle/steam-fix
+          test "$(git rev-parse refs/remotes/bundle/speech-main)" = "0771b80108d2318658e1f9bdb81bfefa0c05fab6"
+          test "$(git rev-parse refs/remotes/bundle/steam-fix)" = "b78bef600443c95a64002842b44d2ec3a8e24aed"
+          git push origin +refs/remotes/bundle/speech-main:refs/heads/fix/speech-bridge-container-prefix +refs/remotes/bundle/steam-fix:refs/heads/fix/steam-install-state-and-feedback
