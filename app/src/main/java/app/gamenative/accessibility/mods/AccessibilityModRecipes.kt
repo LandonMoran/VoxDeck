@@ -89,6 +89,8 @@ data class AccessibilityModRecipe(
     val cpp2il: PinnedCpp2Il? = null,
     /** Pinned Il2CppInterop output seeded so MelonLoader skips generation when GameAssembly.dll matches. */
     val prebuiltInterop: PinnedPrebuiltInterop? = null,
+    /** Speech DLL folders relative to the game folder that a mod fills on first launch. */
+    val bundledSpeechDirs: List<String> = emptyList(),
 )
 
 object AccessibilityModRecipes {
@@ -125,6 +127,13 @@ object AccessibilityModRecipes {
                     val repo = eo.optString("repo", "").trim()
                     val pat = eo.optString("assetPattern", "*").trim()
                     if (repo.isNotEmpty()) extras.add(ExtraModRepo(repo, pat))
+                }
+            }
+            val bundledSpeechDirs = mutableListOf<String>()
+            obj.optJSONArray("bundledSpeechDirs")?.let { arr ->
+                for (j in 0 until arr.length()) {
+                    val dir = arr.optString(j, "").replace('\\', '/').trim().trim('/')
+                    if (dir.isNotEmpty()) bundledSpeechDirs.add(dir)
                 }
             }
             list.add(
@@ -181,6 +190,7 @@ object AccessibilityModRecipes {
                             null
                         }
                     },
+                    bundledSpeechDirs = bundledSpeechDirs,
                     prebuiltInterop = obj.optJSONObject("prebuiltInterop")?.let { interop ->
                         val url = interop.optString("url", "").trim()
                         val sha256 = interop.optString("sha256", "").trim()

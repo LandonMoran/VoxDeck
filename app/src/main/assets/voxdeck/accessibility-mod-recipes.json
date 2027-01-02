@@ -89,6 +89,7 @@
       "loaderAssetPattern": "MelonLoader.x64.zip",
       "modRepo": "GreenBeanGravy/SuperAutoAccessibility",
       "modAssetPattern": "SuperAutoAccessibility.dll",
+      "bundledSpeechDirs": ["Mods/TolkLibs"],
       "wineDllOverrides": "version=n,b;winhttp=n,b;tabtip.exe=d",
       "sapiBridge": true,
       "dotnetRuntime": {

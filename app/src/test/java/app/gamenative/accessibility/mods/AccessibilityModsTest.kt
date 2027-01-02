@@ -409,6 +409,7 @@ class AccessibilityModsTest {
         assertEquals("MelonLoader.x64.zip", recipe.loaderAssetPattern)
         assertEquals("GreenBeanGravy/SuperAutoAccessibility", recipe.modRepo)
         assertEquals("SuperAutoAccessibility.dll", recipe.modAssetPattern)
+        assertEquals(listOf("Mods/TolkLibs"), recipe.bundledSpeechDirs)
         assertTrue(AccessibilityModRecipes.matchesAssetPattern("SuperAutoAccessibility.dll", recipe.modAssetPattern))
         assertFalse(AccessibilityModRecipes.matchesAssetPattern("SAPAccess.Installer.exe", recipe.modAssetPattern))
         assertTrue(recipe.sapiBridge)
@@ -866,8 +867,18 @@ class AccessibilityModsTest {
             """{"recipes":[{"id":"other","gameName":"Other","modRepo":"a/b","modAssetPattern":"*.zip"}]}""",
         ).single()
         assertFalse(defaultRecipe.sapiBridge)
+        assertTrue(defaultRecipe.bundledSpeechDirs.isEmpty())
         assertNull(defaultRecipe.wineIcu)
         assertNull(defaultRecipe.cpp2il)
+    }
+
+    @Test
+    fun `parses optional bundled speech dirs with normalized separators`() {
+        val recipes = AccessibilityModRecipes.parseJson(
+            """{"recipes":[{"id":"tolk","gameName":"Tolk","modRepo":"a/b",
+             "bundledSpeechDirs":["Mods\\TolkLibs"," /Mods/Other/ "]}]}""",
+        ).single()
+        assertEquals(listOf("Mods/TolkLibs", "Mods/Other"), recipes.bundledSpeechDirs)
     }
 
     @Test

@@ -280,9 +280,14 @@ object AccessibilityModInstaller {
             val stagedMod = stageDownloadedPayload(modArchive, modDest.dir, modDest.trackRoot)
             if (modDest.inWinePrefix) prefixTrackedPaths += stagedMod else trackedPaths += stagedMod
 
-            // 4. Patch any bundled nvdaControllerClient32/64.dll or Tolk.dll with VoxDeck's bridge DLLs
+            // 4. Patch any bundled nvdaControllerClient32/64.dll or Tolk.dll with VoxDeck's bridge DLLs,
+            // including speech folders such as Mods/TolkLibs that the mod fills on first launch.
             onProgress("Patching speech bridge DLLs")
-            AudiogameInstaller.patchBundledSpeechDlls(context, gameDir)
+            val patchedSpeechDlls = patchRecipeSpeechDlls(context, recipe, gameDir)
+            Timber.i(
+                "[VoxDeckMods] Prepared %d speech bridge DLL(s) for %s in %s",
+                patchedSpeechDlls, recipe.id, gameDir.absolutePath,
+            )
 
             // 5. Apply Wine DLL overrides (e.g., version=n,b or winhttp=n,b) to the game's container if present
             if (recipe.wineDllOverrides.isNotBlank()) {
@@ -309,6 +314,33 @@ object AccessibilityModInstaller {
             Timber.e(e, "[VoxDeckMods] Failed to install %s for %s", recipe.modName, recipe.gameName)
             Result.failure(e)
         }
+    }
+
+    /**
+     * Replaces bundled speech DLLs in the game folder and prepares speech DLL folders that the
+     * mod fills at runtime (for example Super Auto Pets' Mods/TolkLibs). Existing originals stay
+     * beside the bridge as `.voxdeck.orig`. Throws on any failure so a mod install cannot report
+     * success while a stock speech DLL remains.
+     */
+    internal fun patchRecipeSpeechDlls(
+        context: Context,
+        recipe: AccessibilityModRecipe,
+        gameDir: File,
+    ): Int {
+        var patched = AudiogameInstaller.patchBundledSpeechDlls(
+            context = context,
+            gameDir = gameDir,
+            throwOnFailure = true,
+        )
+        val root = runCatching { gameDir.canonicalFile }.getOrElse { gameDir.absoluteFile }
+        for (relative in recipe.bundledSpeechDirs) {
+            val dir = runCatching { File(root, relative).canonicalFile }.getOrElse { File(root, relative).absoluteFile }
+            if (dir == root || !dir.path.startsWith(root.path + File.separator)) {
+                throw IllegalStateException("Speech DLL folder escapes the game folder: $relative")
+            }
+            patched += AudiogameInstaller.ensureBundledSpeechDlls(context, dir)
+        }
+        return patched
     }
 
     /**
