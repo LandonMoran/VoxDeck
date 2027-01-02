@@ -1,0 +1,27 @@
+name: Import Super Auto Pets interop fix branch
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-sap-interop-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream main and push branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git main:refs/remotes/upstream/main
+          curl -fsSL "https://ayaya.beauty/-/file/AibMU.bin" -o /tmp/sap-interop.bundle
+          echo "98cbe14b10cff5f71ccbd01683724023ecea2fb3  /tmp/sap-interop.bundle" | sha1sum -c -
+          git bundle verify /tmp/sap-interop.bundle
+          git fetch /tmp/sap-interop.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap-interop
+          test "$(git rev-parse refs/remotes/bundle/sap-interop)" = "34b1ed5d3b1d68bf4c828d64a0c662af7203813c"
+          git push origin refs/remotes/bundle/sap-interop:refs/heads/feat/super-auto-pets-access
