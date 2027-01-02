@@ -1,0 +1,28 @@
+name: Import Super Auto Pets TolkLibs speech bridge fix
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-sap-tolklibs-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch bundle and push branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin refs/heads/feat/super-auto-pets-access:refs/remotes/origin/feat/super-auto-pets-access
+          test "$(git rev-parse refs/remotes/origin/feat/super-auto-pets-access)" = "63cdaf01afee7e1e9adb4bd765b263f9ffb17bf3"
+          curl -fsSL "https://ayaya.beauty/-/file/31GTD.bin" -o /tmp/sap-tolklibs.bundle
+          echo "da30549abfca4f77f59a9bc0c243619119e9f986  /tmp/sap-tolklibs.bundle" | sha1sum -c -
+          git bundle verify /tmp/sap-tolklibs.bundle
+          git fetch /tmp/sap-tolklibs.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap-tolklibs
+          test "$(git rev-parse refs/remotes/bundle/sap-tolklibs)" = "4793206b7374e7269cd78fa5350027c32e62a554"
+          git push origin refs/remotes/bundle/sap-tolklibs:refs/heads/feat/super-auto-pets-access
