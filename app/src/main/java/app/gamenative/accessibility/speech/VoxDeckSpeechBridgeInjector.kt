@@ -139,7 +139,8 @@ object VoxDeckSpeechBridgeInjector {
     /**
      * Resolves the real Wine prefix for the running container (`<containerRoot>/.wine`),
      * falling back to [fallbackWinePrefix] (ImageFs.wineprefix) only when the container
-     * has no root directory or its `.wine` prefix does not exist yet.
+     * has no root directory. A container root without `.wine` still resolves to its own
+     * missing prefix so the watcher never scans the shared legacy prefix by mistake.
      */
     internal fun resolveContainerWinePrefix(
         container: Container?,
@@ -149,14 +150,52 @@ object VoxDeckSpeechBridgeInjector {
     internal fun resolveContainerWinePrefix(
         containerRootDir: File?,
         fallbackWinePrefix: File,
-    ): File {
-        if (containerRootDir != null) {
-            val candidate = File(containerRootDir, ".wine")
-            if (File(candidate, "drive_c").isDirectory || candidate.isDirectory) {
-                return candidate
-            }
+    ): File = if (containerRootDir != null) {
+        File(containerRootDir, ".wine")
+    } else {
+        fallbackWinePrefix
+    }
+
+    /**
+     * Scans the game folder first when it is outside drive_c, then the prefix, sharing one
+     * [timeoutMs] budget so a large prefix cannot starve the game folder scan.
+     */
+    internal fun scanBundledSpeechDirs(
+        driveC: File,
+        gameDir: File?,
+        timeoutMs: Long,
+        nowMs: () -> Long,
+        scan: (File, Long) -> AudiogameInstaller.PrefixSpeechPatchResult,
+        onStep: (String) -> Unit = {},
+    ): AudiogameInstaller.PrefixSpeechPatchResult {
+        val started = nowMs()
+        val targets = mutableListOf<Pair<File, String>>()
+        if (gameDir != null && gameDir.isDirectory && !isSameOrChildDir(gameDir, driveC)) {
+            targets.add(gameDir to "gameDir")
         }
-        return fallbackWinePrefix
+        if (driveC.isDirectory) {
+            targets.add(driveC to "prefix")
+        }
+        val results = mutableListOf<AudiogameInstaller.PrefixSpeechPatchResult>()
+        for ((target, label) in targets) {
+            val remaining = timeoutMs - (nowMs() - started)
+            if (remaining <= 0L) {
+                results.add(AudiogameInstaller.PrefixSpeechPatchResult(0, 0, 0, true, 0L))
+                break
+            }
+            onStep("scan target=$label dir=${target.absolutePath} timeoutMs=$remaining")
+            results.add(scan(target, remaining))
+        }
+        if (results.isEmpty()) {
+            return AudiogameInstaller.PrefixSpeechPatchResult(0, 0, 0, false, nowMs() - started)
+        }
+        return AudiogameInstaller.PrefixSpeechPatchResult(
+            dirsVisited = results.sumOf { it.dirsVisited },
+            foundDirs = results.sumOf { it.foundDirs },
+            patched = results.sumOf { it.patched },
+            timedOut = results.any { it.timedOut },
+            elapsedMs = results.sumOf { it.elapsedMs },
+        )
     }
 
     /**
@@ -186,42 +225,23 @@ object VoxDeckSpeechBridgeInjector {
         sleepMs: (Long) -> Unit = { Thread.sleep(it) },
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         scanOnce: () -> AudiogameInstaller.PrefixSpeechPatchResult = {
-            requireNotNull(context) { "context is required when scanOnce is not supplied" }
-            val driveC = File(winePrefix, "drive_c")
-            val results = mutableListOf<AudiogameInstaller.PrefixSpeechPatchResult>()
-            if (driveC.isDirectory) {
-                results.add(
+            val ctx = requireNotNull(context) { "context is required when scanOnce is not supplied" }
+            scanBundledSpeechDirs(
+                driveC = File(winePrefix, "drive_c"),
+                gameDir = gameDir,
+                timeoutMs = scanTimeoutMs,
+                nowMs = nowMs,
+                onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech %s", step) },
+                scan = { target, remainingMs ->
                     AudiogameInstaller.patchBundledSpeechDllsInPrefix(
-                        context = context,
-                        driveC = driveC,
-                        timeoutMs = scanTimeoutMs,
+                        context = ctx,
+                        driveC = target,
+                        timeoutMs = remainingMs,
                         nowMs = nowMs,
                         onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech %s", step) },
-                    ),
-                )
-            }
-            if (gameDir != null && gameDir.isDirectory && !isSameOrChildDir(gameDir, driveC)) {
-                results.add(
-                    AudiogameInstaller.patchBundledSpeechDllsInPrefix(
-                        context = context,
-                        driveC = gameDir,
-                        timeoutMs = scanTimeoutMs,
-                        nowMs = nowMs,
-                        onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech (gameDir) %s", step) },
-                    ),
-                )
-            }
-            if (results.isEmpty()) {
-                AudiogameInstaller.PrefixSpeechPatchResult(0, 0, 0, false, 0L)
-            } else {
-                AudiogameInstaller.PrefixSpeechPatchResult(
-                    dirsVisited = results.sumOf { it.dirsVisited },
-                    foundDirs = results.sumOf { it.foundDirs },
-                    patched = results.sumOf { it.patched },
-                    timedOut = results.any { it.timedOut },
-                    elapsedMs = results.sumOf { it.elapsedMs },
-                )
-            }
+                    )
+                },
+            )
         },
     ) {
         val driveC = File(winePrefix, "drive_c")
