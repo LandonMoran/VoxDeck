@@ -643,9 +643,44 @@ object ContainerUtils {
     private fun isHtml5Variant(variant: String): Boolean =
         variant.equals(Container.CONTAINER_VARIANT_HTML5, ignoreCase = true)
 
-    fun applyBestConfigMapToContainerData(containerData: ContainerData, bestConfigMap: Map<String, Any?>): ContainerData {
+    fun applyBestConfigMapToContainerData(
+        containerData: ContainerData,
+        bestConfigMap: Map<String, Any?>,
+        preserveDxvkChoice: Boolean = true,
+    ): ContainerData {
+        // A profile fills the DXVK default only when the container has no explicit version.
+        // Keep the container's wrapper and full DXVK config when the profile asks for a
+        // different version (or wrapper), so a user-picked version survives every profile apply.
+        val currentDxvkVersion = KeyValueSet(containerData.dxwrapperConfig).get("version").trim()
+        val currentDxvkWrapper = containerData.dxwrapper.trim()
+        val incomingDxvkWrapper = (bestConfigMap["dxwrapper"] as? String).orEmpty().trim()
+        val incomingDxvkVersion = (bestConfigMap["dxwrapperConfig"] as? String)
+            .let { KeyValueSet(it.orEmpty()).get("version") }
+            .trim()
+        val profileSetsDxvk = bestConfigMap.containsKey("dxwrapper") ||
+            bestConfigMap.containsKey("dxwrapperConfig")
+        val dxvkDiffers = incomingDxvkVersion.isEmpty() ||
+            !currentDxvkVersion.equals(incomingDxvkVersion, ignoreCase = true) ||
+            (incomingDxvkWrapper.isNotEmpty() &&
+                !currentDxvkWrapper.equals(incomingDxvkWrapper, ignoreCase = true))
+        val keepCurrentDxvk = preserveDxvkChoice &&
+            currentDxvkVersion.isNotEmpty() &&
+            profileSetsDxvk &&
+            dxvkDiffers
+        if (keepCurrentDxvk) {
+            Timber.tag("ContainerUtils").i(
+                "Keeping container DXVK %s (%s); profile requested %s (%s)",
+                currentDxvkVersion,
+                currentDxvkWrapper,
+                incomingDxvkVersion,
+                incomingDxvkWrapper,
+            )
+        }
         var updatedData = containerData
         bestConfigMap.forEach { (key, value) ->
+            if (keepCurrentDxvk && (key == "dxwrapper" || key == "dxwrapperConfig")) {
+                return@forEach
+            }
             updatedData = when (key) {
                 "executablePath" -> value?.let { updatedData.copy(executablePath = it as? String ?: updatedData.executablePath) }
                     ?: updatedData
