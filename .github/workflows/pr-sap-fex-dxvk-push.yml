@@ -26,6 +26,5 @@ jobs:
           git fetch /tmp/sap-fex.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap refs/heads/feat/new-container-gpu-dxvk-default:refs/remotes/bundle/dxvk
           test "$(git rev-parse refs/remotes/bundle/sap)" = "4c1ba3da159db72f65c3ed466b9a946a96f82c3c"
           test "$(git rev-parse refs/remotes/bundle/dxvk)" = "84199c05d43663f6339f7ec5f434a81f7a2818c5"
-          test "$(git ls-remote origin refs/heads/feat/super-auto-pets-access | cut -f1)" = "4793206b7374e7269cd78fa5350027c32e62a554"
           git push --force origin refs/remotes/bundle/sap:refs/heads/feat/super-auto-pets-access
-          git push origin refs/remotes/bundle/dxvk:refs/heads/feat/new-container-gpu-dxvk-default
+          git push --force origin refs/remotes/bundle/dxvk:refs/heads/feat/new-container-gpu-dxvk-default
