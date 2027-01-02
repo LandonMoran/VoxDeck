@@ -134,8 +134,11 @@
       "loaderAssetPattern": "lovely-x86_64-pc-windows-msvc.zip",
       "modRepo": "bradjrenshaw/blindfold",
       "modAssetPattern": "*.zip",
-      "wineDllOverrides": "version=n,b",
-      "notes": "Installs Lovely Injector (version.dll) and the Blindfold accessibility mod for Balatro."
+      "wineDllOverrides": "version=n,b;uiautomationcore=d",
+      "sapiBridge": true,
+      "userModsDir": "AppData/Roaming/Balatro/Mods",
+      "modFolder": "Blindfold",
+      "notes": "Installs Lovely Injector into the game folder and the Blindfold accessibility mod into AppData/Roaming/Balatro/Mods/Blindfold."
     },
     {
       "id": "hearthstone-access",

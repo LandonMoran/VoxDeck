@@ -73,13 +73,19 @@ jobs:
         EOF
 
     - name: Inject credentials
+      env:
+        POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+        POSTHOG_HOST: ${{ secrets.POSTHOG_HOST }}
+        STEAMGRIDDB_API_KEY: ${{ secrets.STEAMGRIDDB_API_KEY }}
+        CLOUD_PROJECT_NUMBER: ${{ secrets.CLOUD_PROJECT_NUMBER }}
       run: |
-        cat <<EOF > local.properties
-        POSTHOG_API_KEY=${{ secrets.POSTHOG_API_KEY }}
-        POSTHOG_HOST=${{ secrets.POSTHOG_HOST }}
-        STEAMGRIDDB_API_KEY=${{ secrets.STEAMGRIDDB_API_KEY }}
-        CLOUD_PROJECT_NUMBER=${{ secrets.CLOUD_PROJECT_NUMBER }}
-        EOF
+        : > local.properties
+        for name in POSTHOG_API_KEY POSTHOG_HOST STEAMGRIDDB_API_KEY CLOUD_PROJECT_NUMBER; do
+          value="${!name}"
+          if [ -n "$value" ]; then
+            printf '%s=%s\n' "$name" "$value" >> local.properties
+          fi
+        done
 
     - name: Install Android SDK Build Tools
       run: |
@@ -128,6 +134,10 @@ jobs:
         PROD_KEY_PASS: ${{ secrets.PROD_KEYSTORE_KEY_PASSWORD }}
         PROD_STORE_PASS: ${{ secrets.PROD_KEYSTORE_STORE_PASSWORD }}
       run: |
+        if [ ! -s app/keystores/keystore ] || [ ! -s app/keystores/prod.keystore ]; then
+          echo "::warning::Signing keystores not configured; APKs keep the build's debug signature."
+          exit 0
+        fi
         BUILD_TOOLS_DIR="${ANDROID_HOME}/build-tools/34.0.0"
         if [ ! -d "$BUILD_TOOLS_DIR" ]; then
           BUILD_TOOLS_DIR="${ANDROID_SDK_ROOT}/build-tools/34.0.0"

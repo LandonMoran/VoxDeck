@@ -23,6 +23,8 @@ import app.gamenative.NetworkMonitor
 import app.gamenative.PluviaApp
 import app.gamenative.PrefManager
 import app.gamenative.R
+import app.gamenative.accessibility.speech.VoxDeckProgressTone
+import app.gamenative.accessibility.speech.VoxDeckSpeechRouter
 import app.gamenative.data.AppInfo
 import app.gamenative.data.CachedLicense
 import app.gamenative.data.DepotInfo
@@ -528,8 +530,18 @@ class SteamService : Service(), IChallengeUrlChanged {
             return launches[idx].arguments.takeIf { it.isNotEmpty() }
         }
 
-        internal fun notifyDownloadStarted(appId: Int) {
-            PluviaApp.events.emit(AndroidEvent.DownloadStatusChanged(appId, true))
+        internal fun notifyDownloadStarted(
+            appId: Int,
+            appName: String? = getAppInfoOf(appId)?.name,
+            emitEvent: () -> Unit = { PluviaApp.events.emit(AndroidEvent.DownloadStatusChanged(appId, true)) },
+            announce: (String) -> Unit = { VoxDeckSpeechRouter.announce(it) },
+            playTone: (Int) -> Unit = { VoxDeckProgressTone.play(it) },
+        ) {
+            emitEvent()
+            val label = appName?.takeIf { it.isNotBlank() }?.let { "Starting download for $it" }
+                ?: "Starting download"
+            runCatching { playTone(0) }
+            runCatching { announce(label) }
         }
 
         private fun notifyDownloadStopped(appId: Int) {
@@ -544,7 +556,7 @@ class SteamService : Service(), IChallengeUrlChanged {
             }
         }
 
-        /** Returns true if there is an incomplete download on disk (no complete marker). */
+        /** Returns true if there is an active or resumable incomplete download on disk. */
         fun hasPartialDownload(appId: Int): Boolean {
             if (workshopPausedApps.contains(appId)) return true
 
@@ -554,8 +566,16 @@ class SteamService : Service(), IChallengeUrlChanged {
             }
 
             val dirPath = getAppDirPath(appId)
-            return MarkerUtils.hasPartialInstall(dirPath)
+            return MarkerUtils.hasSteamPartialDownload(dirPath)
         }
+
+        /** Depots a fresh INSTALL may skip only when the recorded install is still complete. */
+        internal fun downloadedDepotsToSkipForInstall(appInfo: AppInfo?, appDirPath: String): Set<Int> =
+            if (appInfo != null && MarkerUtils.hasCompleteInstall(appDirPath)) {
+                appInfo.downloadedDepots.toSet()
+            } else {
+                emptySet()
+            }
 
         private val syncInProgressApps = ConcurrentHashMap<Int, AtomicBoolean>()
 
@@ -1494,7 +1514,7 @@ class SteamService : Service(), IChallengeUrlChanged {
         }
 
         fun isAppInstalled(appId: Int): Boolean {
-            return MarkerUtils.hasMarker(getAppDirPath(appId), Marker.DOWNLOAD_COMPLETE_MARKER)
+            return MarkerUtils.hasCompleteInstall(getAppDirPath(appId))
         }
 
         fun getAppDlc(appId: Int): Map<Int, DepotInfo> {
@@ -1902,7 +1922,7 @@ class SteamService : Service(), IChallengeUrlChanged {
                     if (!isSafeAppDirName(name)) continue
                     val path = Paths.get(basePath, name)
                     if (Files.isDirectory(path)) {
-                        if (MarkerUtils.hasMarker(path.pathString, Marker.DOWNLOAD_COMPLETE_MARKER)) {
+                        if (MarkerUtils.hasCompleteInstall(path.pathString)) {
                             return path.pathString
                         }
                         if (firstExisting == null) firstExisting = path.pathString
@@ -2799,8 +2819,9 @@ class SteamService : Service(), IChallengeUrlChanged {
             // every depot — the engine skips the ones whose manifest is unchanged — and a VERIFY
             // exists precisely to re-check what is on disk).
             val appInfo = getInstalledApp(appId)
-            if (appInfo != null && mode == SteamDownloadMode.INSTALL) {
-                mainAppDepots = mainAppDepots.filter { it.key !in appInfo.downloadedDepots }
+            if (mode == SteamDownloadMode.INSTALL) {
+                val alreadyDownloaded = downloadedDepotsToSkipForInstall(appInfo, appDirPath)
+                mainAppDepots = mainAppDepots.filter { it.key !in alreadyDownloaded }
             }
 
             // A VERIFY can only re-check depots whose installed manifest this app recorded. Skip
@@ -3190,6 +3211,49 @@ class SteamService : Service(), IChallengeUrlChanged {
             return info
         }
 
+        /**
+         * Records a finished download only when the game folder holds real game files. An
+         * empty or metadata-only folder removes any stale installed record instead, so it
+         * cannot be offered as Installed, Leftover or a skipped INSTALL depot set.
+         */
+        internal suspend fun recordCompletedAppDownload(
+            appInfoDao: AppInfoDao?,
+            downloadingAppId: Int,
+            entitledDepotIds: List<Int>,
+            selectedDlcAppIds: List<Int>,
+            branch: String,
+            hasGameContent: Boolean,
+        ) {
+            if (appInfoDao == null) return
+            if (!hasGameContent) {
+                appInfoDao.deleteApp(downloadingAppId)
+                return
+            }
+            val appInfo = appInfoDao.getInstalledApp(downloadingAppId)
+            if (appInfo != null) {
+                val updatedDownloadedDepots = (appInfo.downloadedDepots + entitledDepotIds).distinct()
+                val updatedDlcDepots = (appInfo.dlcDepots + selectedDlcAppIds).distinct()
+                appInfoDao.update(
+                    appInfo.copy(
+                        isDownloaded = true,
+                        downloadedDepots = updatedDownloadedDepots.sorted(),
+                        dlcDepots = updatedDlcDepots.sorted(),
+                        branch = branch,
+                    ),
+                )
+            } else {
+                appInfoDao.insert(
+                    AppInfo(
+                        downloadingAppId,
+                        isDownloaded = true,
+                        downloadedDepots = entitledDepotIds.sorted(),
+                        dlcDepots = selectedDlcAppIds.sorted(),
+                        branch = branch,
+                    ),
+                )
+            }
+        }
+
         // parentScope is intentionally the download job's own CoroutineScope: cancelling the
         // download (e.g. user taps Cancel) also cancels the post-install cloud save sync.
         private suspend fun completeAppDownload(
@@ -3202,43 +3266,42 @@ class SteamService : Service(), IChallengeUrlChanged {
             parentScope: CoroutineScope,
         ) {
             Timber.i("Item $downloadingAppId download completed, saving database")
-
-            // Update database
-            val appInfo = instance?.appInfoDao?.getInstalledApp(downloadingAppId)
-
-            // Update Saved AppInfo
-            if (appInfo != null) {
-                val updatedDownloadedDepots = (appInfo.downloadedDepots + entitledDepotIds).distinct()
-                val updatedDlcDepots = (appInfo.dlcDepots + selectedDlcAppIds).distinct()
-
-                instance?.appInfoDao?.update(
-                    appInfo.copy(
-                        isDownloaded = true,
-                        downloadedDepots = updatedDownloadedDepots.sorted(),
-                        dlcDepots = updatedDlcDepots.sorted(),
-                        branch = branch,
-                    ),
-                )
-            } else {
-                instance?.appInfoDao?.insert(
-                    AppInfo(
-                        downloadingAppId,
-                        isDownloaded = true,
-                        downloadedDepots = entitledDepotIds.sorted(),
-                        dlcDepots = selectedDlcAppIds.sorted(),
-                        branch = branch,
-                    ),
+            val hasGameContent = withContext(Dispatchers.IO) { MarkerUtils.hasGameContent(appDirPath) }
+            if (!hasGameContent) {
+                Timber.w(
+                    "Download for appId=%d finished without game files in %s; clearing installed record",
+                    downloadingAppId,
+                    appDirPath,
                 )
             }
+
+            // Update database only when the game folder has real content.
+            recordCompletedAppDownload(
+                appInfoDao = instance?.appInfoDao,
+                downloadingAppId = downloadingAppId,
+                entitledDepotIds = entitledDepotIds,
+                selectedDlcAppIds = selectedDlcAppIds,
+                branch = branch,
+                hasGameContent = hasGameContent,
+            )
 
             // Remove completed appId from downloadInfo.dlcAppIds
             downloadInfo.downloadingAppIds.removeIf { it == downloadingAppId }
 
             // All downloading appIds are removed
             if (downloadInfo.downloadingAppIds.isEmpty()) {
-                // Handle completion: add markers
+                // Handle completion: add markers only when actual game files are present
                 withContext(Dispatchers.IO) {
-                    MarkerUtils.addMarker(appDirPath, Marker.DOWNLOAD_COMPLETE_MARKER)
+                    if (hasGameContent) {
+                        MarkerUtils.addMarker(appDirPath, Marker.DOWNLOAD_COMPLETE_MARKER)
+                    } else {
+                        MarkerUtils.removeMarker(appDirPath, Marker.DOWNLOAD_COMPLETE_MARKER)
+                        Timber.w(
+                            "Not adding download complete marker for appId=%d: game folder is empty (%s)",
+                            downloadInfo.gameId,
+                            appDirPath,
+                        )
+                    }
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_DLL_REPLACED)
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_COLDCLIENT_USED)
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_CEG_WRAPPED)

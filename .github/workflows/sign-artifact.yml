@@ -1,0 +1,49 @@
+name: Sign an Android CI artifact
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "Android CI run id whose modern APK should be signed"
+        required: true
+      artifact:
+        description: "Artifact name to download"
+        required: false
+        default: "app-release-signed-modern"
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "${{ inputs.run_id }}" --repo "${{ github.repository }}" -n "${{ inputs.artifact }}" -D in
+          ls -la in
+      - name: Decode keystore
+        env:
+          KEYSTORE: ${{ secrets.KEYSTORE }}
+        run: echo "$KEYSTORE" | base64 --decode > release.keystore
+      - name: Sign APK
+        env:
+          KEYSTORE_KEY_ALIAS: ${{ secrets.KEYSTORE_KEY_ALIAS }}
+          KEYSTORE_KEY_PASSWORD: ${{ secrets.KEYSTORE_KEY_PASSWORD }}
+          KEYSTORE_STORE_PASSWORD: ${{ secrets.KEYSTORE_STORE_PASSWORD }}
+        run: |
+          BT="${ANDROID_HOME}/build-tools/34.0.0"
+          [ -d "$BT" ] || BT="${ANDROID_SDK_ROOT}/build-tools/34.0.0"
+          [ -d "$BT" ] || BT="$(dirname "$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}" -name apksigner -type f | head -1)")"
+          APK="$(find in -name '*.apk' | head -1)"
+          "$BT/apksigner" sign \
+            --ks release.keystore \
+            --ks-key-alias "$KEYSTORE_KEY_ALIAS" \
+            --ks-pass "pass:$KEYSTORE_STORE_PASSWORD" \
+            --key-pass "pass:$KEYSTORE_KEY_PASSWORD" \
+            --out signed.apk "$APK"
+          "$BT/apksigner" verify --print-certs signed.apk
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-modern
+          path: signed.apk
