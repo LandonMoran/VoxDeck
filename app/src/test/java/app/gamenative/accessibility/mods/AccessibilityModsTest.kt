@@ -418,7 +418,11 @@ class AccessibilityModsTest {
         val overrides = recipe.wineDllOverrides.split(';').map { it.trim() }
         assertTrue(overrides.contains("version=n,b"))
         assertTrue("MelonLoader 0.7.4+ ships winhttp.dll as its proxy", overrides.contains("winhttp=n,b"))
-        assertTrue("Wine's tabtip UIA client crashes the AccessKit provider", overrides.contains("tabtip.exe=d"))
+        assertFalse(
+            "tabtip is disabled for every container at launch, not by this recipe",
+            overrides.any { it.contains("tabtip", ignoreCase = true) },
+        )
+        assertFalse("tabtip is disabled for every container at launch", recipe.notes.contains("tabtip", ignoreCase = true))
         assertFalse(
             "Super Auto Pets needs Wine's UIA for UnityA11y",
             overrides.any { it.substringBefore('=').trim().equals("uiautomationcore", ignoreCase = true) },

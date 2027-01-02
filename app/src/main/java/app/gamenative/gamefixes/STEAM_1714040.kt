@@ -20,16 +20,7 @@ import timber.log.Timber
  * The Super Auto Pets recipe replaces MelonLoader's Il2CppAssemblyGenerator.dll with a
  * source-built copy that sets GeneratorOptions.Parallel=false on FEX/ARM64EC containers, so
  * Pass90 writes the assemblies sequentially instead.
- *
- * Wine's desktop explorer also starts tabtip.exe for the virtual desktop. tabtip registers a UI
- * Automation focus handler and queries the focused game window's provider; when the mod's
- * UnityA11y/AccessKit provider answers that cross-process query under Proton, Wine's
- * UIAutomationCore/RPC code faults inside the game and the game dies before it can draw. tabtip
- * only has work when SteamDeck=1 (the Steam on-screen keyboard), so disable it for this game with
- * WINEDLLOVERRIDES=tabtip.exe=d. Wine's UIA and the mod's accessibility tree stay enabled.
  */
-private const val TABTIP_OFF_OVERRIDE = "tabtip.exe=d"
-
 val STEAM_Fix_1714040: KeyedGameFix = object : KeyedGameFix {
     override val gameSource = GameSource.STEAM
     override val gameId = "1714040"
@@ -53,13 +44,6 @@ val STEAM_Fix_1714040: KeyedGameFix = object : KeyedGameFix {
             }
         }
 
-        val currentOverrides = envVars.get("WINEDLLOVERRIDES")
-        val mergedOverrides = ensureTabtipDisabled(currentOverrides)
-        if (mergedOverrides != currentOverrides) {
-            envVars.put("WINEDLLOVERRIDES", mergedOverrides)
-            changed = true
-        }
-
         if (changed) {
             container.envVars = envVars.toString()
             container.saveData()
@@ -70,42 +54,4 @@ val STEAM_Fix_1714040: KeyedGameFix = object : KeyedGameFix {
         Timber.tag("GameFixes").e(e, "Failed to add Super Auto Pets launch env fixes for game $gameId")
         false
     }
-}
-
-/**
- * Returns [overrides] with `tabtip.exe=d` added, keeping every other override. A tabtip entry
- * already set to `d` is left as it is; any other tabtip entry is replaced so tabtip stays off.
- */
-internal fun ensureTabtipDisabled(overrides: String): String {
-    val parts = overrides.trim().split(';').map { it.trim() }.filter { it.isNotEmpty() }
-    var hasTabtip = false
-    var tabtipDisabled = true
-    for (part in parts) {
-        val names = part.substringBefore('=').split(',', ' ', '\t').filter { it.isNotEmpty() }
-        if (names.none { isTabtipOverride(it) }) continue
-        hasTabtip = true
-        val mode = part.substringAfter('=', "").replace(" ", "").lowercase()
-        if (mode != "d") tabtipDisabled = false
-    }
-    if (hasTabtip && tabtipDisabled) return overrides
-
-    val kept = parts.mapNotNull { part ->
-        val names = part.substringBefore('=').split(',', ' ', '\t').filter { it.isNotEmpty() }
-        val remaining = names.filterNot { isTabtipOverride(it) }
-        if (remaining.size == names.size) {
-            part
-        } else if (remaining.isEmpty()) {
-            null
-        } else if (part.contains('=')) {
-            remaining.joinToString(",") + part.substring(part.indexOf('='))
-        } else {
-            remaining.joinToString(",")
-        }
-    }
-    return (kept + TABTIP_OFF_OVERRIDE).joinToString(";")
-}
-
-private fun isTabtipOverride(rawName: String): Boolean {
-    val name = rawName.trim().lowercase().removePrefix("*").removeSuffix(".dll")
-    return name == "tabtip" || name == "tabtip.exe"
 }
