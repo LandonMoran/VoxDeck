@@ -137,21 +137,46 @@ object VoxDeckSpeechBridgeInjector {
     }
 
     /**
-     * Keeps bundled accessible_output2 NVDA/Tolk copies in the prefix pointed at VoxDeck's bridge
-     * while a session is open. An interactive installer can extract a game and start it from its
-     * finish page before the next launch's AudiogameSetupRunner patch; this closes that gap.
+     * Resolves the real Wine prefix for the running container (`<containerRoot>/.wine`),
+     * falling back to [fallbackWinePrefix] (ImageFs.wineprefix) only when the container
+     * has no root directory or its `.wine` prefix does not exist yet.
+     */
+    internal fun resolveContainerWinePrefix(
+        container: Container?,
+        fallbackWinePrefix: File,
+    ): File = resolveContainerWinePrefix(container?.rootDir, fallbackWinePrefix)
+
+    internal fun resolveContainerWinePrefix(
+        containerRootDir: File?,
+        fallbackWinePrefix: File,
+    ): File {
+        if (containerRootDir != null) {
+            val candidate = File(containerRootDir, ".wine")
+            if (File(candidate, "drive_c").isDirectory || candidate.isDirectory) {
+                return candidate
+            }
+        }
+        return fallbackWinePrefix
+    }
+
+    /**
+     * Keeps bundled accessible_output2 / TolkLibs NVDA/Tolk copies in the running container's
+     * Wine prefix (and optional [gameDir]) pointed at VoxDeck's bridge during game launch.
      *
      * The watcher never runs on the launch thread. Each scan runs on its own low-priority daemon
-     * worker with a hard timeout; the watcher stops if the worker does not finish in time.
+     * worker with a hard timeout; the watcher stops once the launch scan finds everything patched,
+     * [maxAttempts] is reached, [maxDurationMs] elapses, or the session is no longer active.
      */
     fun watchBundledSpeechDlls(
         context: Context?,
         winePrefix: File,
         sessionActive: () -> Boolean,
+        gameDir: File? = null,
         pollMs: Long = 1_000L,
         initialDelayMs: Long = 2_000L,
         scanTimeoutMs: Long = 2_000L,
-        maxDurationMs: Long = 15 * 60 * 1000L,
+        maxDurationMs: Long = 30_000L,
+        maxAttempts: Int = 5,
         spawn: (String, () -> Unit) -> Unit = { name, body ->
             Thread(body, name).apply {
                 isDaemon = true
@@ -162,38 +187,71 @@ object VoxDeckSpeechBridgeInjector {
         nowMs: () -> Long = { System.nanoTime() / 1_000_000L },
         scanOnce: () -> AudiogameInstaller.PrefixSpeechPatchResult = {
             requireNotNull(context) { "context is required when scanOnce is not supplied" }
-            AudiogameInstaller.patchBundledSpeechDllsInPrefix(
-                context = context,
-                driveC = File(winePrefix, "drive_c"),
-                timeoutMs = scanTimeoutMs,
-                nowMs = nowMs,
-                onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech %s", step) },
-            )
+            val driveC = File(winePrefix, "drive_c")
+            val results = mutableListOf<AudiogameInstaller.PrefixSpeechPatchResult>()
+            if (driveC.isDirectory) {
+                results.add(
+                    AudiogameInstaller.patchBundledSpeechDllsInPrefix(
+                        context = context,
+                        driveC = driveC,
+                        timeoutMs = scanTimeoutMs,
+                        nowMs = nowMs,
+                        onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech %s", step) },
+                    ),
+                )
+            }
+            if (gameDir != null && gameDir.isDirectory && !isSameOrChildDir(gameDir, driveC)) {
+                results.add(
+                    AudiogameInstaller.patchBundledSpeechDllsInPrefix(
+                        context = context,
+                        driveC = gameDir,
+                        timeoutMs = scanTimeoutMs,
+                        nowMs = nowMs,
+                        onStep = { step -> Timber.i("[VoxDeckBridge] bundled speech (gameDir) %s", step) },
+                    ),
+                )
+            }
+            if (results.isEmpty()) {
+                AudiogameInstaller.PrefixSpeechPatchResult(0, 0, 0, false, 0L)
+            } else {
+                AudiogameInstaller.PrefixSpeechPatchResult(
+                    dirsVisited = results.sumOf { it.dirsVisited },
+                    foundDirs = results.sumOf { it.foundDirs },
+                    patched = results.sumOf { it.patched },
+                    timedOut = results.any { it.timedOut },
+                    elapsedMs = results.sumOf { it.elapsedMs },
+                )
+            }
         },
     ) {
         val driveC = File(winePrefix, "drive_c")
-        if (!driveC.isDirectory) {
+        val hasGameDir = gameDir != null && gameDir.isDirectory
+        if (!driveC.isDirectory && !hasGameDir) {
             Timber.i("[VoxDeckBridge] bundled speech watcher skipped: %s missing", driveC.absolutePath)
             return
         }
         Timber.i(
-            "[VoxDeckBridge] bundled speech watcher armed prefix=%s initialDelay=%dms poll=%dms " +
-                "scanTimeout=%dms maxDuration=%dms",
+            "[VoxDeckBridge] bundled speech watcher armed prefix=%s gameDir=%s initialDelay=%dms " +
+                "poll=%dms scanTimeout=%dms maxDuration=%dms maxAttempts=%d",
             winePrefix.absolutePath,
+            gameDir?.absolutePath ?: "none",
             initialDelayMs,
             pollMs,
             scanTimeoutMs,
             maxDurationMs,
+            maxAttempts,
         )
         spawn("voxdeck-bundled-speech") {
             val started = nowMs()
             val deadline = started + maxDurationMs
+            var attempts = 0
             try {
                 Timber.i("[VoxDeckBridge] bundled speech watcher start")
                 if (initialDelayMs > 0L) sleepMs(initialDelayMs)
-                while (sessionActive() && nowMs() < deadline) {
+                while (sessionActive() && nowMs() < deadline && attempts < maxAttempts) {
+                    attempts++
                     val scanStarted = nowMs()
-                    Timber.i("[VoxDeckBridge] bundled speech worker start")
+                    Timber.i("[VoxDeckBridge] bundled speech worker start attempt=%d/%d", attempts, maxAttempts)
                     var outcome: Result<AudiogameInstaller.PrefixSpeechPatchResult>? = null
                     val worker = Thread({
                         outcome = runCatching { scanOnce() }
@@ -229,7 +287,15 @@ object VoxDeckSpeechBridgeInjector {
                             "[VoxDeckBridge] bundled speech scan hit its %dms budget; backing off",
                             scanTimeoutMs,
                         )
-                        sleepMs(pollMs * 5)
+                        if (attempts < maxAttempts && sessionActive() && nowMs() < deadline) {
+                            sleepMs(pollMs * 5)
+                        }
+                    } else if (result != null && result.foundDirs > 0 && result.patched == 0) {
+                        Timber.i(
+                            "[VoxDeckBridge] bundled speech launch scan complete (found=%d patched=0)",
+                            result.foundDirs,
+                        )
+                        break
                     } else {
                         if (result != null && result.patched > 0) {
                             Timber.i(
@@ -237,12 +303,15 @@ object VoxDeckSpeechBridgeInjector {
                                 result.patched,
                             )
                         }
-                        sleepMs(pollMs)
+                        if (attempts < maxAttempts && sessionActive() && nowMs() < deadline) {
+                            sleepMs(pollMs)
+                        }
                     }
                 }
                 Timber.i(
-                    "[VoxDeckBridge] bundled speech watcher stop session=%b elapsed=%dms",
+                    "[VoxDeckBridge] bundled speech watcher stop session=%b attempts=%d elapsed=%dms",
                     sessionActive(),
+                    attempts,
                     nowMs() - started,
                 )
             } catch (_: InterruptedException) {
@@ -250,6 +319,12 @@ object VoxDeckSpeechBridgeInjector {
             }
         }
     }
+
+    private fun isSameOrChildDir(candidate: File, parent: File): Boolean = runCatching {
+        val c = candidate.canonicalFile.path
+        val p = parent.canonicalFile.path
+        c == p || c.startsWith(p + File.separator)
+    }.getOrDefault(false)
 
     /**
      * Explicit command to start Wine Access in a container session. Returns null when the staged
