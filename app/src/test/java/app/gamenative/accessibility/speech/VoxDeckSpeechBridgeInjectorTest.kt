@@ -144,6 +144,219 @@ class VoxDeckSpeechBridgeInjectorTest {
     }
 
     @Test
+    fun `resolveContainerWinePrefix prefers running container dot wine over imagefs fallback`() {
+        val root = Files.createTempDirectory("voxdeck-prefix-resolve").toFile()
+        try {
+            val fallback = File(root, "imagefs/home/xuser/.wine").apply {
+                File(this, "drive_c").mkdirs()
+            }
+            val containerRoot = File(root, "imagefs_shared/home/xuser-STEAM_1714040")
+            val containerPrefix = File(containerRoot, ".wine").apply {
+                File(this, "drive_c").mkdirs()
+            }
+            assertEquals(
+                containerPrefix.canonicalFile,
+                VoxDeckSpeechBridgeInjector.resolveContainerWinePrefix(containerRoot, fallback).canonicalFile,
+            )
+
+            val missingContainerRoot = File(root, "imagefs_shared/home/xuser-STEAM_999")
+            assertEquals(
+                File(missingContainerRoot, ".wine").canonicalFile,
+                VoxDeckSpeechBridgeInjector.resolveContainerWinePrefix(missingContainerRoot, fallback).canonicalFile,
+            )
+            val emptyContainerRoot = File(root, "imagefs_shared/home/xuser-STEAM_998").apply { mkdirs() }
+            assertEquals(
+                File(emptyContainerRoot, ".wine").canonicalFile,
+                VoxDeckSpeechBridgeInjector.resolveContainerWinePrefix(emptyContainerRoot, fallback).canonicalFile,
+            )
+            assertEquals(
+                fallback.canonicalFile,
+                VoxDeckSpeechBridgeInjector.resolveContainerWinePrefix(null as File?, fallback).canonicalFile,
+            )
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech scan scans gameDir first and shares one timeout budget`() {
+        val root = Files.createTempDirectory("voxdeck-ao2-shared-budget").toFile()
+        try {
+            val driveC = File(root, "prefix/.wine/drive_c").apply { mkdirs() }
+            val gameDir = File(root, "Steam/steamapps/common/Super Auto Pets").apply { mkdirs() }
+            var now = 0L
+            val calls = mutableListOf<Pair<File, Long>>()
+            val result = VoxDeckSpeechBridgeInjector.scanBundledSpeechDirs(
+                driveC = driveC,
+                gameDir = gameDir,
+                timeoutMs = 2_000L,
+                nowMs = { now },
+                scan = { target, budgetMs ->
+                    calls.add(target to budgetMs)
+                    if (target == gameDir) {
+                        now += 1_500L
+                        AudiogameInstaller.PrefixSpeechPatchResult(2, 1, 1, false, 1_500L)
+                    } else {
+                        now += 500L
+                        AudiogameInstaller.PrefixSpeechPatchResult(10, 0, 0, false, 500L)
+                    }
+                },
+            )
+            assertEquals(listOf(gameDir, driveC), calls.map { it.first })
+            assertEquals(listOf(2_000L, 500L), calls.map { it.second })
+            assertEquals(1, result.patched)
+            assertEquals(12, result.dirsVisited)
+            assertFalse(result.timedOut)
+
+            calls.clear()
+            now = 0L
+            val nestedGameDir = File(driveC, "Program Files/Super Auto Pets").apply { mkdirs() }
+            val nested = VoxDeckSpeechBridgeInjector.scanBundledSpeechDirs(
+                driveC = driveC,
+                gameDir = nestedGameDir,
+                timeoutMs = 2_000L,
+                nowMs = { now },
+                scan = { target, budgetMs ->
+                    calls.add(target to budgetMs)
+                    now += 100L
+                    AudiogameInstaller.PrefixSpeechPatchResult(1, 1, 0, false, 100L)
+                },
+            )
+            assertEquals(listOf(driveC to 2_000L), calls)
+            assertEquals(0, nested.patched)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech scan only uses gameDir when prefix drive_c is missing`() {
+        val root = Files.createTempDirectory("voxdeck-ao2-game-only").toFile()
+        try {
+            val gameDir = File(root, "Super Auto Pets").apply { mkdirs() }
+            var now = 0L
+            val calls = mutableListOf<Pair<File, Long>>()
+            VoxDeckSpeechBridgeInjector.scanBundledSpeechDirs(
+                driveC = File(root, "missing/.wine/drive_c"),
+                gameDir = gameDir,
+                timeoutMs = 2_000L,
+                nowMs = { now },
+                scan = { target, budgetMs ->
+                    calls.add(target to budgetMs)
+                    now += 50L
+                    AudiogameInstaller.PrefixSpeechPatchResult(1, 1, 0, false, 50L)
+                },
+            )
+            assertEquals(listOf(gameDir to 2_000L), calls)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech watcher stops once launch scan finds speech dirs already patched`() {
+        val prefix = Files.createTempDirectory("voxdeck-ao2-watch-done").toFile()
+        File(prefix, "drive_c").mkdirs()
+        try {
+            var now = 0L
+            var scans = 0
+            val sleeps = mutableListOf<Long>()
+            var background: (() -> Unit)? = null
+            VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+                context = null,
+                winePrefix = prefix,
+                sessionActive = { true },
+                pollMs = 1_000L,
+                initialDelayMs = 0L,
+                maxDurationMs = 60_000L,
+                maxAttempts = 5,
+                spawn = { _, body -> background = body },
+                sleepMs = {
+                    sleeps.add(it)
+                    now += it
+                },
+                nowMs = { now },
+                scanOnce = {
+                    scans++
+                    AudiogameInstaller.PrefixSpeechPatchResult(12, 1, 0, false, 5L)
+                },
+            )
+            background!!.invoke()
+            assertEquals(1, scans)
+            assertTrue("watcher should not sleep after completing the launch scan", sleeps.isEmpty())
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech watcher stops after maxAttempts when no speech dirs are found`() {
+        val prefix = Files.createTempDirectory("voxdeck-ao2-watch-max").toFile()
+        File(prefix, "drive_c").mkdirs()
+        try {
+            var now = 0L
+            var scans = 0
+            var background: (() -> Unit)? = null
+            VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+                context = null,
+                winePrefix = prefix,
+                sessionActive = { true },
+                pollMs = 1_000L,
+                initialDelayMs = 0L,
+                maxDurationMs = 60_000L,
+                maxAttempts = 3,
+                spawn = { _, body -> background = body },
+                sleepMs = { now += it },
+                nowMs = { now },
+                scanOnce = {
+                    scans++
+                    AudiogameInstaller.PrefixSpeechPatchResult(88, 0, 0, false, 5L)
+                },
+            )
+            background!!.invoke()
+            assertEquals(3, scans)
+        } finally {
+            prefix.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `bundled speech watcher runs when only gameDir exists`() {
+        val root = Files.createTempDirectory("voxdeck-ao2-watch-gamedir").toFile()
+        try {
+            val missingPrefix = File(root, "missing/.wine")
+            val gameDir = File(root, "Super Auto Pets").apply {
+                File(this, "Mods/TolkLibs").mkdirs()
+            }
+            var spawned = false
+            var scans = 0
+            var background: (() -> Unit)? = null
+            VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
+                context = null,
+                winePrefix = missingPrefix,
+                gameDir = gameDir,
+                sessionActive = { true },
+                initialDelayMs = 0L,
+                spawn = { _, body ->
+                    spawned = true
+                    background = body
+                },
+                sleepMs = {},
+                nowMs = { 0L },
+                scanOnce = {
+                    scans++
+                    AudiogameInstaller.PrefixSpeechPatchResult(2, 1, 0, false, 1L)
+                },
+            )
+            assertTrue(spawned)
+            background!!.invoke()
+            assertEquals(1, scans)
+        } finally {
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `sapi registry repairs default values and registers a VoxDeck voice token`() {
         val root = Files.createTempDirectory("voxdeck-sapi-registry").toFile()
         try {

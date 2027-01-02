@@ -5517,10 +5517,25 @@ private fun setupXEnvironment(
     }
 
     // Start the bounded bundled-DLL watcher only after the guest launch has been started. It
-    // spawns a low-priority daemon thread and never scans on the launch thread.
+    // spawns a low-priority daemon thread, scans the running container's Wine prefix (and game
+    // folder when outside drive_c), and never scans on the launch thread.
+    val watcherWinePrefix = app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.resolveContainerWinePrefix(
+        container = container,
+        fallbackWinePrefix = File(imageFs.wineprefix),
+    )
+    val watcherGameDir = if (gameSource == GameSource.STEAM) {
+        ContainerUtils.extractGameIdFromContainerId(appId)?.let { gameIdInt ->
+            runCatching { SteamService.getAppDirPath(gameIdInt) }.getOrNull()
+                ?.let(::File)
+                ?.takeIf { it.isDirectory }
+        }
+    } else {
+        null
+    }
     app.gamenative.accessibility.speech.VoxDeckSpeechBridgeInjector.watchBundledSpeechDlls(
         context = context,
-        winePrefix = File(imageFs.wineprefix),
+        winePrefix = watcherWinePrefix,
+        gameDir = watcherGameDir,
         sessionActive = { session == guestSession.get() },
     )
 
