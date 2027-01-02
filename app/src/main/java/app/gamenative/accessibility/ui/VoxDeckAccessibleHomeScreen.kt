@@ -823,7 +823,7 @@ private fun AccessibleLibraryGameCard(
     }
 
     val name = item.name.ifBlank { item.appId }
-    val playLabel = if (canLaunchInstalled) "Play" else "Install and play"
+    val playLabel = if (canLaunchInstalled) "Play" else "Install"
 
     // For screen readers the whole card is one item: double-tap plays, and the other buttons are
     // custom actions, so each game is a single swipe. The buttons below stay for touch and sight.
@@ -874,12 +874,12 @@ private fun AccessibleLibraryGameCard(
                             contentDescription = if (canLaunchInstalled) {
                                 "Play ${item.name}"
                             } else {
-                                "Install and play ${item.name}"
+                                "Install ${item.name}"
                             }
                         },
                 ) {
                     Text(
-                        text = if (canLaunchInstalled) "Play" else "Install / Play",
+                        text = if (canLaunchInstalled) "Play" else "Install",
                         modifier = Modifier.clearAndSetSemantics {},
                     )
                 }

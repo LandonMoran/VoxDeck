@@ -6,7 +6,9 @@ import java.io.File
 
 object MarkerUtils {
     private const val DOWNLOAD_INFO_DIR = ".DownloadInfo"
+    private const val DEPOT_DOWNLOADER_DIR = ".DepotDownloader"
     private const val BYTES_DOWNLOADED_FILE = "bytes_downloaded.txt"
+    private val MARKER_FILE_NAMES = Marker.entries.map { it.fileName }.toSet()
     private val VERIFY_PREREQUISITE_MARKERS = listOf(
         Marker.VCREDIST_INSTALLED,
         Marker.GOG_SCRIPT_INSTALLED,
@@ -22,6 +24,38 @@ object MarkerUtils {
     fun hasMarker(dirPath: String, type: Marker): Boolean {
         return File(dirPath, type.fileName).exists()
     }
+
+    /**
+     * Returns true when [dirPath] is a directory containing at least one non-metadata file
+     * (ignoring marker files and download bookkeeping directories such as `.DownloadInfo`).
+     */
+    fun hasGameContent(dirPath: String): Boolean {
+        if (dirPath.isBlank()) return false
+        val root = File(dirPath)
+        if (!root.isDirectory) return false
+        val stack = ArrayDeque<File>()
+        stack.addLast(root)
+        while (stack.isNotEmpty()) {
+            val dir = stack.removeLast()
+            val entries = dir.listFiles() ?: continue
+            for (entry in entries) {
+                if (isMetadataEntry(entry.name)) continue
+                if (entry.isFile) return true
+                if (entry.isDirectory) stack.addLast(entry)
+            }
+        }
+        return false
+    }
+
+    /**
+     * Returns true only when both [Marker.DOWNLOAD_COMPLETE_MARKER] exists and the game folder
+     * actually contains non-metadata game files.
+     */
+    fun hasCompleteInstall(dirPath: String): Boolean =
+        hasMarker(dirPath, Marker.DOWNLOAD_COMPLETE_MARKER) && hasGameContent(dirPath)
+
+    private fun isMetadataEntry(name: String): Boolean =
+        name == DOWNLOAD_INFO_DIR || name == DEPOT_DOWNLOADER_DIR || name in MARKER_FILE_NAMES
 
     fun hasPartialInstall(dirPath: String): Boolean {
         if (dirPath.isBlank()) return false

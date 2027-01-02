@@ -23,6 +23,8 @@ import app.gamenative.NetworkMonitor
 import app.gamenative.PluviaApp
 import app.gamenative.PrefManager
 import app.gamenative.R
+import app.gamenative.accessibility.speech.VoxDeckProgressTone
+import app.gamenative.accessibility.speech.VoxDeckSpeechRouter
 import app.gamenative.data.AppInfo
 import app.gamenative.data.CachedLicense
 import app.gamenative.data.DepotInfo
@@ -528,8 +530,18 @@ class SteamService : Service(), IChallengeUrlChanged {
             return launches[idx].arguments.takeIf { it.isNotEmpty() }
         }
 
-        internal fun notifyDownloadStarted(appId: Int) {
-            PluviaApp.events.emit(AndroidEvent.DownloadStatusChanged(appId, true))
+        internal fun notifyDownloadStarted(
+            appId: Int,
+            appName: String? = getAppInfoOf(appId)?.name,
+            emitEvent: () -> Unit = { PluviaApp.events.emit(AndroidEvent.DownloadStatusChanged(appId, true)) },
+            announce: (String) -> Unit = { VoxDeckSpeechRouter.announce(it) },
+            playTone: (Int) -> Unit = { VoxDeckProgressTone.play(it) },
+        ) {
+            emitEvent()
+            val label = appName?.takeIf { it.isNotBlank() }?.let { "Starting download for $it" }
+                ?: "Starting download"
+            runCatching { playTone(0) }
+            runCatching { announce(label) }
         }
 
         private fun notifyDownloadStopped(appId: Int) {
@@ -544,7 +556,7 @@ class SteamService : Service(), IChallengeUrlChanged {
             }
         }
 
-        /** Returns true if there is an incomplete download on disk (no complete marker). */
+        /** Returns true if there is an active or resumable incomplete download on disk. */
         fun hasPartialDownload(appId: Int): Boolean {
             if (workshopPausedApps.contains(appId)) return true
 
@@ -554,7 +566,7 @@ class SteamService : Service(), IChallengeUrlChanged {
             }
 
             val dirPath = getAppDirPath(appId)
-            return MarkerUtils.hasPartialInstall(dirPath)
+            return MarkerUtils.hasResumablePartialInstall(dirPath)
         }
 
         private val syncInProgressApps = ConcurrentHashMap<Int, AtomicBoolean>()
@@ -1494,7 +1506,7 @@ class SteamService : Service(), IChallengeUrlChanged {
         }
 
         fun isAppInstalled(appId: Int): Boolean {
-            return MarkerUtils.hasMarker(getAppDirPath(appId), Marker.DOWNLOAD_COMPLETE_MARKER)
+            return MarkerUtils.hasCompleteInstall(getAppDirPath(appId))
         }
 
         fun getAppDlc(appId: Int): Map<Int, DepotInfo> {
@@ -1902,7 +1914,7 @@ class SteamService : Service(), IChallengeUrlChanged {
                     if (!isSafeAppDirName(name)) continue
                     val path = Paths.get(basePath, name)
                     if (Files.isDirectory(path)) {
-                        if (MarkerUtils.hasMarker(path.pathString, Marker.DOWNLOAD_COMPLETE_MARKER)) {
+                        if (MarkerUtils.hasCompleteInstall(path.pathString)) {
                             return path.pathString
                         }
                         if (firstExisting == null) firstExisting = path.pathString
@@ -3236,9 +3248,17 @@ class SteamService : Service(), IChallengeUrlChanged {
 
             // All downloading appIds are removed
             if (downloadInfo.downloadingAppIds.isEmpty()) {
-                // Handle completion: add markers
+                // Handle completion: add markers only when actual game files are present
                 withContext(Dispatchers.IO) {
-                    MarkerUtils.addMarker(appDirPath, Marker.DOWNLOAD_COMPLETE_MARKER)
+                    if (MarkerUtils.hasGameContent(appDirPath)) {
+                        MarkerUtils.addMarker(appDirPath, Marker.DOWNLOAD_COMPLETE_MARKER)
+                    } else {
+                        Timber.w(
+                            "Not adding download complete marker for appId=%d: game folder is empty (%s)",
+                            downloadInfo.gameId,
+                            appDirPath,
+                        )
+                    }
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_DLL_REPLACED)
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_COLDCLIENT_USED)
                     MarkerUtils.removeMarker(appDirPath, Marker.STEAM_CEG_WRAPPED)
