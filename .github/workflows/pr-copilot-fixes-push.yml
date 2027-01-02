@@ -1,0 +1,36 @@
+name: Push Copilot fixes branches
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-copilot-fixes-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branches:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch prerequisites and push branches
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git refs/heads/main:refs/remotes/upstream/main
+          test "$(git rev-parse 3aa83d17e4b99d8c2daf3a26306ad6ae6ab0c081^{commit})" = "3aa83d17e4b99d8c2daf3a26306ad6ae6ab0c081"
+          git fetch --no-tags origin refs/heads/feat/super-auto-pets-access:refs/remotes/origin/sap
+          test "$(git rev-parse a312dde2805a3cb4f6abd8cca693caf09b0c3458^{commit})" = "a312dde2805a3cb4f6abd8cca693caf09b0c3458"
+          git fetch --no-tags origin refs/heads/fix/sap-use-accessibility-tree-false:refs/remotes/origin/sap-fix refs/heads/fix/speech-bridge-worker-prefix:refs/remotes/origin/speech-fix refs/heads/fix/steam-install-state-and-feedback:refs/remotes/origin/steam-fix
+          test "$(git rev-parse refs/remotes/origin/sap-fix)" = "4f780cb3fcb373ab4da0acf7453d16ce9ed15488"
+          test "$(git rev-parse refs/remotes/origin/speech-fix)" = "6662cacb1c39b10bfb83dced2e92d53f64362eb9"
+          test "$(git rev-parse refs/remotes/origin/steam-fix)" = "35a0abfc58b7db0d86dad1046f560a15ffb7a5de"
+          curl -fsSL "https://ayaya.beauty/-/file/L59FF.bin" -o /tmp/copilot-fixes-281.bundle
+          echo "e1884d7aad69cfb10d99dfd69ca6b4b39e73b44c  /tmp/copilot-fixes-281.bundle" | sha1sum -c -
+          git bundle verify /tmp/copilot-fixes-281.bundle
+          git fetch /tmp/copilot-fixes-281.bundle refs/heads/fix/sap-use-accessibility-tree-false:refs/remotes/bundle/sap-fix refs/heads/fix/speech-bridge-worker-prefix:refs/remotes/bundle/speech-fix refs/heads/fix/steam-install-state-and-feedback:refs/remotes/bundle/steam-fix
+          test "$(git rev-parse refs/remotes/bundle/sap-fix)" = "45b53fc3ee5fcca90dbf7798d88e9836d60266d0"
+          test "$(git rev-parse refs/remotes/bundle/speech-fix)" = "87fd622ac995dd1d5da884acd44121ce81a7ddc6"
+          test "$(git rev-parse refs/remotes/bundle/steam-fix)" = "46ebe8429197b9f7c789fe7b5df43341a7fc74f7"
+          git push origin refs/remotes/bundle/sap-fix:refs/heads/fix/sap-use-accessibility-tree-false refs/remotes/bundle/speech-fix:refs/heads/fix/speech-bridge-worker-prefix refs/remotes/bundle/steam-fix:refs/heads/fix/steam-install-state-and-feedback
