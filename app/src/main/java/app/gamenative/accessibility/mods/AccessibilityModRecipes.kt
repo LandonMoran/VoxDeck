@@ -46,19 +46,6 @@ data class PinnedCpp2Il(
     val pluginSha256: String,
 )
 
-data class PinnedPrebuiltInterop(
-    /** Zip with a flat set of Il2CppInterop output files for MelonLoader/Il2CppAssemblies. */
-    val url: String,
-    val sha256: String,
-    /** SHA-512 of the game's GameAssembly.dll, as MelonLoader stores it in Config.cfg (uppercase hex). */
-    val gameAssemblySha512: String,
-    /** Unity version recorded in Config.cfg so MelonLoader treats UnityDependencies as current. */
-    val unityVersion: String,
-    /** MelonLoader.UnityDependencies Managed.zip for [unityVersion], kept for later regeneration. */
-    val unityDependenciesUrl: String,
-    val unityDependenciesSha256: String,
-)
-
 data class AccessibilityModRecipe(
     val id: String,
     val gameName: String,
@@ -87,8 +74,8 @@ data class AccessibilityModRecipe(
     val wineIcu: PinnedWineIcu? = null,
     /** Pinned Cpp2IL build seeded into MelonLoader's Il2CppAssemblyGenerator folder. */
     val cpp2il: PinnedCpp2Il? = null,
-    /** Pinned Il2CppInterop output seeded so MelonLoader skips generation when GameAssembly.dll matches. */
-    val prebuiltInterop: PinnedPrebuiltInterop? = null,
+    /** On FEX/ARM64EC, install the pinned sequential-write Il2CppAssemblyGenerator.dll. */
+    val fexSequentialInterop: Boolean = false,
     /** Speech DLL folders relative to the game folder that a mod fills on first launch. */
     val bundledSpeechDirs: List<String> = emptyList(),
 )
@@ -191,26 +178,7 @@ object AccessibilityModRecipes {
                         }
                     },
                     bundledSpeechDirs = bundledSpeechDirs,
-                    prebuiltInterop = obj.optJSONObject("prebuiltInterop")?.let { interop ->
-                        val url = interop.optString("url", "").trim()
-                        val sha256 = interop.optString("sha256", "").trim()
-                        val gameAssemblySha512 = interop.optString("gameAssemblySha512", "").trim()
-                        val unityVersion = interop.optString("unityVersion", "").trim()
-                        val unityDependenciesUrl = interop.optString("unityDependenciesUrl", "").trim()
-                        val unityDependenciesSha256 = interop.optString("unityDependenciesSha256", "").trim()
-                        if (
-                            url.isNotEmpty() && sha256.isNotEmpty() && gameAssemblySha512.isNotEmpty() &&
-                            unityVersion.isNotEmpty() && unityDependenciesUrl.isNotEmpty() &&
-                            unityDependenciesSha256.isNotEmpty()
-                        ) {
-                            PinnedPrebuiltInterop(
-                                url, sha256, gameAssemblySha512, unityVersion,
-                                unityDependenciesUrl, unityDependenciesSha256,
-                            )
-                        } else {
-                            null
-                        }
-                    },
+                    fexSequentialInterop = obj.optBoolean("fexSequentialInterop", false),
                 ),
             )
         }

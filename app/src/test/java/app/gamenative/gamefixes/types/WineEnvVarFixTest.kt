@@ -125,7 +125,7 @@ class WineEnvVarFixTest {
         assertTrue(result)
         assertTrue(container.envVars.contains("WINEESYNC=1"))
         assertTrue(container.envVars.contains("DOTNET_EnableWriteXorExecute=0"))
-        assertTrue(container.envVars.contains("DOTNET_PROCESSOR_COUNT=1"))
+        assertTrue(!container.envVars.contains("DOTNET_PROCESSOR_COUNT"))
         assertTrue(container.envVars.contains("WINEDLLOVERRIDES=tabtip.exe=d"))
         assertTrue(configFile.exists())
     }

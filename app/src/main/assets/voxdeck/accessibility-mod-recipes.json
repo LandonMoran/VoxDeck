@@ -90,6 +90,7 @@
       "modRepo": "GreenBeanGravy/SuperAutoAccessibility",
       "modAssetPattern": "SuperAutoAccessibility.dll",
       "bundledSpeechDirs": ["Mods/TolkLibs"],
+      "fexSequentialInterop": true,
       "wineDllOverrides": "version=n,b;winhttp=n,b;tabtip.exe=d",
       "sapiBridge": true,
       "dotnetRuntime": {
@@ -109,7 +110,7 @@
         "pluginUrl": "https://github.com/SamboyCoding/Cpp2IL/releases/download/2022.1.0-pre-release.21/Cpp2IL.Plugin.StrippedCodeRegSupport.dll",
         "pluginSha256": "2cc4f8c66541f18b4daed5410149ee7859c3190454d30bda5ccd0895d2989ee6"
       },
-      "notes": "Installs MelonLoader (0.7.3+ required for Unity 6) into the game folder and Super Auto Pets Accessibility into Mods. Seeds Microsoft's pinned .NET 6.0.36 x64 portable runtime into MelonLoader/Dependencies/dotnet so MelonLoader's hostfxr loads. Seeds Wine's ICU 6.8.2 x86_64 DLLs (icuuc68.dll, icuin68.dll, icudt68.dll) into the container Wine prefix's drive_c/windows/system32, and pre-seeds a pinned Cpp2IL development build (2026-12-24, includes the Unity 6 metadata-registration fix) with its StrippedCodeRegSupport plugin and matching Config.cfg under MelonLoader/Dependencies/Il2CppAssemblyGenerator so MelonLoader skips its old 2022.1.0-pre-release.21 download. On first launch MelonLoader still downloads Unity dependencies and generates MelonLoader/Il2CppAssemblies; this needs internet once and can take several minutes, and the game still launches without the mod if generation fails. Uses Tolk/SAPI speech plus UnityA11y/AccessKit UI Automation through VoxDeck's Wine Access bridge (keeps UIA enabled). Disables Wine's tabtip.exe helper via WINEDLLOVERRIDES=tabtip.exe=d, because its UI Automation queries crash the game's AccessKit provider under Proton."
+      "notes": "Installs MelonLoader (0.7.3+ required for Unity 6) into the game folder and Super Auto Pets Accessibility into Mods. Seeds Microsoft's pinned .NET 6.0.36 x64 portable runtime into MelonLoader/Dependencies/dotnet so MelonLoader's hostfxr loads. Seeds Wine's ICU 6.8.2 x86_64 DLLs (icuuc68.dll, icuin68.dll, icudt68.dll) into the container Wine prefix's drive_c/windows/system32, and pre-seeds a pinned Cpp2IL development build (2026-12-24, includes the Unity 6 metadata-registration fix) with its StrippedCodeRegSupport plugin and matching Config.cfg under MelonLoader/Dependencies/Il2CppAssemblyGenerator so MelonLoader skips its old 2022.1.0-pre-release.21 download. On FEX/ARM64EC containers, replaces MelonLoader 0.7.5's Il2CppAssemblyGenerator.dll with a pinned source-built copy that writes generated interop assemblies sequentially so FEX thread creation cannot stall at Writing assemblies. On first launch MelonLoader still downloads Unity dependencies and generates MelonLoader/Il2CppAssemblies; this needs internet once and can take several minutes, and the game still launches without the mod if generation fails. Uses Tolk/SAPI speech plus UnityA11y/AccessKit UI Automation through VoxDeck's Wine Access bridge (keeps UIA enabled). Disables Wine's tabtip.exe helper via WINEDLLOVERRIDES=tabtip.exe=d, because its UI Automation queries crash the game's AccessKit provider under Proton."
     },
     {
       "id": "persona-4-golden-access",

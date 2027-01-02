@@ -12,6 +12,7 @@ import app.gamenative.service.epic.EpicService
 import app.gamenative.service.gog.GOGService
 import app.gamenative.utils.ContainerUtils
 import app.gamenative.utils.CustomGameScanner
+import com.winlator.container.Container
 import com.winlator.xenvironment.ImageFs
 import java.io.BufferedInputStream
 import java.io.File
@@ -57,6 +58,16 @@ data class InstalledModRecord(
 object AccessibilityModInstaller {
 
     private const val MANIFEST_FILE = ".voxdeck_mods.json"
+
+    internal const val FEX_INTEROP_ASSET =
+        "voxdeck/melonloader/fex-sequential/Il2CppAssemblyGenerator.dll"
+    internal const val FEX_INTEROP_DLL_REL =
+        "MelonLoader/Dependencies/Il2CppAssemblyGenerator/Il2CppAssemblyGenerator.dll"
+    internal const val FEX_INTEROP_SIZE = 49152L
+    internal const val FEX_INTEROP_STOCK_SHA256 =
+        "6ae4d6519c1496db4d2108042f9c8d2265f5ff2cd3408a3e692b01303f56366b"
+    internal const val FEX_INTEROP_PATCHED_SHA256 =
+        "9652c951d1a4a659fd96ce0d37987927618fb8d9120205c7591f765d77c8c73c"
 
     /**
      * Resolves the game's installed directory on disk across Steam, GOG, Epic, Amazon, and Local games.
@@ -235,25 +246,17 @@ object AccessibilityModInstaller {
                 trackedPaths += installPinnedCpp2Il(dumper, gameDir, dumperZip, pluginDll)
             }
 
-            // 1e. Pre-seed pinned Il2CppInterop assemblies when GameAssembly.dll matches, so
-            // MelonLoader skips Il2CppInterop generation on device.
-            recipe.prebuiltInterop?.let { interop ->
-                if (!prebuiltInteropMatchesGameAssembly(interop, gameDir)) {
-                    Timber.w(
-                        "[VoxDeckMods] GameAssembly.dll in %s does not match the pinned prebuilt Il2CppInterop for %s; leaving generation to MelonLoader",
-                        gameDir, recipe.id,
-                    )
+            // 1e. On FEX/ARM64EC, replace MelonLoader's Il2CppAssemblyGenerator.dll with our
+            // source-built sequential-write copy so Il2CppInterop's Pass90 does not start a burst
+            // of Wine worker threads in Parallel.ForEach. Other containers keep the stock file.
+            if (recipe.fexSequentialInterop) {
+                val container = if (ContainerUtils.hasContainer(context, libraryItem.appId)) {
+                    runCatching { ContainerUtils.getContainer(context, libraryItem.appId) }.getOrNull()
                 } else {
-                    onProgress("Installing pinned Il2CppInterop assemblies")
-                    val interopZip = File(cacheDir, "il2cppinterop-${interop.gameAssemblySha512.take(16).lowercase()}.zip")
-                    if (!isPinnedFileVerified(interopZip, interop.sha256)) {
-                        downloadFile(interop.url, interopZip)
-                    }
-                    val unityDepsZip = File(cacheDir, "unitydependencies-${interop.unityVersion}.zip")
-                    if (!isPinnedFileVerified(unityDepsZip, interop.unityDependenciesSha256)) {
-                        downloadFile(interop.unityDependenciesUrl, unityDepsZip)
-                    }
-                    trackedPaths += installPinnedPrebuiltInterop(interop, gameDir, interopZip, unityDepsZip)
+                    null
+                }
+                if (installFexSequentialInterop(context, gameDir, container)) {
+                    trackedPaths += FEX_INTEROP_DLL_REL
                 }
             }
 
@@ -808,96 +811,96 @@ object AccessibilityModInstaller {
         return tracked.toList()
     }
 
-    internal fun il2CppAssembliesDir(gameDir: File): File =
-        File(gameDir, "MelonLoader/Il2CppAssemblies")
+    internal fun isFexArm64EcContainer(container: Container?): Boolean =
+        container?.wineVersion?.contains("arm64ec", ignoreCase = true) == true
 
-    internal fun unityDependenciesDir(gameDir: File): File =
-        File(cpp2ilGeneratorDir(gameDir), "UnityDependencies")
-
-    internal fun findGameAssembly(gameDir: File): File? =
-        gameDir.listFiles()?.firstOrNull { it.isFile && it.name.equals("GameAssembly.dll", ignoreCase = true) }
-
-    internal fun sha512UpperHex(file: File): String =
-        MessageDigest.getInstance("SHA-512").digest(file.readBytes()).joinToString("") { "%02X".format(it) }
-
-    /** True when the installed GameAssembly.dll is the build the pinned prebuilt interop was generated for. */
-    internal fun prebuiltInteropMatchesGameAssembly(interop: PinnedPrebuiltInterop, gameDir: File): Boolean {
-        val gameAssembly = findGameAssembly(gameDir) ?: return false
-        return sha512UpperHex(gameAssembly).equals(interop.gameAssemblySha512.trim(), ignoreCase = true)
-    }
+    private fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
     /**
-     * Verifies the pinned prebuilt Il2CppInterop and UnityDependencies archives, extracts the
-     * assemblies into MelonLoader/Il2CppAssemblies, and writes GameAssemblyHash, UnityVersion
-     * and OldFiles into Config.cfg so MelonLoader 0.7.5 reports the assembly as up to date.
+     * On FEX/ARM64EC containers, replaces MelonLoader 0.7.5's Il2CppAssemblyGenerator.dll with
+     * VoxDeck's source-built copy that sets GeneratorOptions.Parallel=false so Pass90 writes
+     * generated interop assemblies sequentially instead of using Parallel.ForEach. Other
+     * containers keep MelonLoader's stock DLL. Verifies size and SHA-256 before and after copy.
      */
-    internal fun installPinnedPrebuiltInterop(
-        interop: PinnedPrebuiltInterop,
+    internal fun installFexSequentialInterop(
+        context: Context,
         gameDir: File,
-        interopZip: File,
-        unityDependenciesZip: File,
-    ): List<String> {
-        if (!isPinnedFileVerified(interopZip, interop.sha256)) {
-            throw IllegalStateException("Prebuilt Il2CppInterop archive did not match its pinned SHA-256")
-        }
-        if (!isPinnedFileVerified(unityDependenciesZip, interop.unityDependenciesSha256)) {
+        container: Container?,
+    ): Boolean {
+        if (!isFexArm64EcContainer(container)) return false
+        val assetBytes = context.assets.open(FEX_INTEROP_ASSET).use { it.readBytes() }
+        return replaceFexInteropFile(
+            target = File(gameDir, FEX_INTEROP_DLL_REL),
+            assetBytes = assetBytes,
+        )
+    }
+
+    internal fun replaceFexInteropFile(
+        target: File,
+        assetBytes: ByteArray,
+        expectedAssetSize: Long = FEX_INTEROP_SIZE,
+        expectedAssetSha256: String = FEX_INTEROP_PATCHED_SHA256,
+        acceptedStockSize: Long = FEX_INTEROP_SIZE,
+        acceptedStockSha256: String = FEX_INTEROP_STOCK_SHA256,
+    ): Boolean {
+        val assetHash = sha256Hex(assetBytes)
+        if (assetBytes.size.toLong() != expectedAssetSize ||
+            !assetHash.equals(expectedAssetSha256, ignoreCase = true)
+        ) {
             throw IllegalStateException(
-                "UnityDependencies ${interop.unityVersion} archive did not match its pinned SHA-256",
+                "Bundled FEX Il2CppAssemblyGenerator.dll failed verification " +
+                    "(${assetBytes.size} bytes, sha256=$assetHash)",
             )
         }
-        val configFile = cpp2ilConfigFile(gameDir)
-        val existingConfig = if (configFile.isFile) configFile.readText() else null
-        if (existingConfig == null) {
-            throw IllegalStateException("Config.cfg is missing; install the pinned Cpp2IL seed before prebuilt Il2CppInterop")
+        if (!target.isFile) {
+            throw IllegalStateException(
+                "MelonLoader's Il2CppAssemblyGenerator.dll is missing at ${target.absolutePath}",
+            )
         }
-
-        val assembliesDir = il2CppAssembliesDir(gameDir)
-        if (assembliesDir.exists()) assembliesDir.deleteRecursively()
-        val tracked = LinkedHashSet<String>()
-        tracked += extractZipTracking(interopZip, assembliesDir, gameDir)
-        val nested = assembliesDir.walkTopDown().firstOrNull { it != assembliesDir && it.isDirectory }
-        if (nested != null) {
-            throw IllegalStateException("Prebuilt Il2CppInterop archive must be flat; found folder ${nested.name}")
+        val currentBytes = target.readBytes()
+        val currentHash = sha256Hex(currentBytes)
+        if (currentBytes.size.toLong() == expectedAssetSize &&
+            currentHash.equals(expectedAssetSha256, ignoreCase = true)
+        ) {
+            Timber.i(
+                "[VoxDeckMods] FEX sequential Il2CppAssemblyGenerator.dll already installed at %s (%d bytes, sha256=%s)",
+                target.absolutePath, currentBytes.size, currentHash,
+            )
+            return false
         }
-        val seededFiles = assembliesDir.listFiles().orEmpty().filter { it.isFile }.map { it.name }.sorted()
-        if (seededFiles.isEmpty()) {
-            throw IllegalStateException("Prebuilt Il2CppInterop archive is empty")
+        if (currentBytes.size.toLong() != acceptedStockSize ||
+            !currentHash.equals(acceptedStockSha256, ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "Unexpected MelonLoader Il2CppAssemblyGenerator.dll at ${target.absolutePath} " +
+                    "(${currentBytes.size} bytes, sha256=$currentHash); expected MelonLoader 0.7.5 stock " +
+                    "or the VoxDeck FEX patch",
+            )
         }
-
-        val depsDir = unityDependenciesDir(gameDir)
-        if (depsDir.exists()) depsDir.deleteRecursively()
-        tracked += extractZipTracking(unityDependenciesZip, depsDir, gameDir)
-        if (depsDir.walkTopDown().none { it.isFile && it.name.endsWith(".dll", ignoreCase = true) }) {
-            throw IllegalStateException("UnityDependencies ${interop.unityVersion} archive has no DLLs")
+        val temp = File(target.parentFile, ".Il2CppAssemblyGenerator.dll.voxdeck.tmp")
+        try {
+            temp.writeBytes(assetBytes)
+            if (!temp.renameTo(target)) target.writeBytes(assetBytes)
+        } finally {
+            temp.delete()
         }
-
-        configFile.writeText(prebuiltInteropConfigText(existingConfig, interop, seededFiles))
-        tracked += manifestRelativePath(gameDir, configFile)
-        return tracked.toList()
+        val installedBytes = target.readBytes()
+        val installedHash = sha256Hex(installedBytes)
+        if (installedBytes.size.toLong() != expectedAssetSize ||
+            !installedHash.equals(expectedAssetSha256, ignoreCase = true)
+        ) {
+            throw IllegalStateException(
+                "FEX Il2CppAssemblyGenerator.dll verification failed after copy " +
+                    "(${installedBytes.size} bytes, sha256=$installedHash)",
+            )
+        }
+        Timber.i(
+            "[VoxDeckMods] Installed FEX sequential Il2CppAssemblyGenerator.dll at %s (%d bytes, sha256=%s)",
+            target.absolutePath, installedBytes.size, installedHash,
+        )
+        return true
     }
-
-    private fun prebuiltInteropConfigText(
-        existing: String,
-        interop: PinnedPrebuiltInterop,
-        oldFiles: List<String>,
-    ): String {
-        var text = upsertConfigValue(existing, "GameAssemblyHash", tomlString(interop.gameAssemblySha512.trim().uppercase()))
-        text = upsertConfigValue(text, "UnityVersion", tomlString(interop.unityVersion.trim()))
-        return upsertConfigValue(text, "OldFiles", tomlStringArray(oldFiles))
-    }
-
-    private fun upsertConfigValue(text: String, key: String, tomlValue: String): String {
-        val line = "$key = $tomlValue"
-        val regex = Regex("""(?m)^[ \t]*"?${Regex.escape(key)}"?[ \t]*=.*$""")
-        if (regex.containsMatchIn(text)) return regex.replace(text) { line }
-        return text.trimEnd() + "\n" + line + "\n"
-    }
-
-    private fun tomlString(value: String): String =
-        "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
-
-    private fun tomlStringArray(values: List<String>): String =
-        "[" + values.joinToString(", ") { tomlString(it) } + "]"
 
     private fun cpp2ilConfigText(existing: String?, dumperVersion: String): String {
         if (existing != null) {

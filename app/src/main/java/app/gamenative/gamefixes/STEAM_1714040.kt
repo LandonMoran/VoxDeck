@@ -17,8 +17,9 @@ import timber.log.Timber
  * the loader lock is held (loader lock vs FEX code-invalidation mutex writer count). MelonLoader's
  * .NET 6 Il2CppInterop Pass90 starts one ThreadPool worker per CPU for Parallel.ForEach while it
  * writes the generated assemblies, which can stall at "Writing assemblies..." with no error.
- * Reporting one processor makes the generator write assemblies sequentially and keeps the thread
- * pool from starting a burst of Wine threads.
+ * The Super Auto Pets recipe replaces MelonLoader's Il2CppAssemblyGenerator.dll with a
+ * source-built copy that sets GeneratorOptions.Parallel=false on FEX/ARM64EC containers, so
+ * Pass90 writes the assemblies sequentially instead.
  *
  * Wine's desktop explorer also starts tabtip.exe for the virtual desktop. tabtip registers a UI
  * Automation focus handler and queries the focused game window's provider; when the mod's
@@ -45,7 +46,6 @@ val STEAM_Fix_1714040: KeyedGameFix = object : KeyedGameFix {
 
         for ((name, value) in mapOf(
             "DOTNET_EnableWriteXorExecute" to "0",
-            "DOTNET_PROCESSOR_COUNT" to "1",
         )) {
             if (!envVars.has(name)) {
                 envVars.put(name, value)
