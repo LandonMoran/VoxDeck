@@ -19,6 +19,7 @@ class SdCardDetectionTest {
         dir.mkdirs()
         if (complete) {
             File(dir, Marker.DOWNLOAD_COMPLETE_MARKER.fileName).createNewFile()
+            File(dir, "Game.exe").writeText("game")
         }
         return dir
     }
@@ -35,6 +36,22 @@ class SdCardDetectionTest {
         val result = SteamService.resolveExistingAppDir(paths, listOf("MyGame"))
 
         assertEquals(File(sdcard, "MyGame").absolutePath, result)
+    }
+
+    @Test
+    fun `complete marker on an empty folder is not preferred over a real install`() {
+        val internal = tmpDir.newFolder("internal", "Steam", "steamapps", "common")
+        val sdcard = tmpDir.newFolder("sdcard", "Steam", "steamapps", "common")
+
+        createGameDir(internal, "MyGame", complete = false)
+        val markerOnly = createGameDir(sdcard, "MyGame", complete = false)
+        File(markerOnly, Marker.DOWNLOAD_COMPLETE_MARKER.fileName).createNewFile()
+        val real = createGameDir(tmpDir.newFolder("real", "Steam", "steamapps", "common"), "MyGame", complete = true)
+
+        val paths = listOf(internal.absolutePath, sdcard.absolutePath, real.parentFile!!.absolutePath)
+        val result = SteamService.resolveExistingAppDir(paths, listOf("MyGame"))
+
+        assertEquals(real.absolutePath, result)
     }
 
     @Test

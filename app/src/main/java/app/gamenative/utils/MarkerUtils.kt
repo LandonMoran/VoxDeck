@@ -34,9 +34,12 @@ object MarkerUtils {
         val root = File(dirPath)
         if (!root.isDirectory) return false
         val stack = ArrayDeque<File>()
+        val visited = HashSet<String>()
         stack.addLast(root)
         while (stack.isNotEmpty()) {
             val dir = stack.removeLast()
+            val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (!visited.add(canonical)) continue
             val entries = dir.listFiles() ?: continue
             for (entry in entries) {
                 if (isMetadataEntry(entry.name)) continue
@@ -66,7 +69,9 @@ object MarkerUtils {
     fun hasPersistedPartialProgress(dirPath: String): Boolean {
         if (dirPath.isBlank()) return false
         val bytesFile = File(File(dirPath, DOWNLOAD_INFO_DIR), BYTES_DOWNLOADED_FILE)
-        return bytesFile.isFile && bytesFile.length() > 0L
+        if (!bytesFile.isFile) return false
+        val bytes = runCatching { bytesFile.readText().trim().toLongOrNull() }.getOrNull()
+        return bytes != null && bytes > 0L
     }
 
     fun hasResumablePartialInstall(dirPath: String): Boolean {
@@ -76,6 +81,14 @@ object MarkerUtils {
         if (hasMarker(dirPath, Marker.DOWNLOAD_COMPLETE_MARKER)) return false
         return hasMarker(dirPath, Marker.DOWNLOAD_IN_PROGRESS_MARKER) || hasPersistedPartialProgress(dirPath)
     }
+
+    /**
+     * Steam partial check that does not offer Resume for an empty folder whose only state is a
+     * leftover in-progress marker or a persisted byte count of 0.
+     */
+    fun hasSteamPartialDownload(dirPath: String): Boolean =
+        hasResumablePartialInstall(dirPath) &&
+            (hasPersistedPartialProgress(dirPath) || hasGameContent(dirPath))
 
     fun findResumablePartialInstalls(rootPath: String): Set<String> {
         val root = File(rootPath)

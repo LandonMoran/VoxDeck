@@ -371,12 +371,12 @@ fun AccessibilityModsTab(
                                                     contentDescription = if (item.isInstalled) {
                                                         "Play ${item.name}"
                                                     } else {
-                                                        "Install and play ${item.name}"
+                                                        "Install ${item.name}"
                                                     }
                                                 },
                                         ) {
                                             Text(
-                                                text = if (item.isInstalled) "Play" else "Install / Play",
+                                                text = if (item.isInstalled) "Play" else "Install",
                                                 modifier = Modifier.clearAndSetSemantics {},
                                             )
                                         }

@@ -3,6 +3,7 @@ package app.gamenative.service
 import android.content.Context
 import android.os.Environment
 import app.gamenative.PrefManager
+import app.gamenative.utils.MarkerUtils
 import app.gamenative.utils.StorageUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -68,8 +69,8 @@ object DownloadService {
 
     @Synchronized
     fun getDownloadDirectoryApps (): MutableList<String> {
-        // What apps have folders in the download area?
-        // Isn't checking for "complete" marker - incomplete is accepted
+        // Only complete installs count as installed: an empty folder, a folder with only
+        // metadata/markers, or a folder without the complete marker is not an install.
 
         // Only update if cache is over N milliseconds old
         val time = System.currentTimeMillis()
@@ -79,7 +80,7 @@ object DownloadService {
             // scan all install paths, deduplicate across volumes
             val dirs = mutableSetOf<String>()
             for (installPath in SteamService.allInstallPaths) {
-                dirs += getSubdirectories(installPath)
+                dirs += getCompleteInstallSubdirectories(installPath)
             }
 
             downloadDirectoryApps = dirs.toMutableList()
@@ -88,13 +89,12 @@ object DownloadService {
         return downloadDirectoryApps ?: mutableListOf()
     }
 
-    private fun getSubdirectories (path: String): MutableList<String> {
-        // Names of immediate subdirectories
-        val subDir = File(path).list() { dir, name -> File(dir, name).isDirectory}
-        if (subDir == null) {
-            return emptyList<String>().toMutableList()
-        }
-        return subDir.toMutableList()
+    internal fun getCompleteInstallSubdirectories(path: String): MutableList<String> {
+        val root = File(path)
+        val names = root.list { dir, name -> File(dir, name).isDirectory } ?: return mutableListOf()
+        return names.filter { name ->
+            MarkerUtils.hasCompleteInstall(File(root, name).path)
+        }.toMutableList()
     }
 
     fun getSizeFromStoreDisplay (appId: Int, branch: String = "public"): String {
