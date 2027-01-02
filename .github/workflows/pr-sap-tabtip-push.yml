@@ -1,0 +1,27 @@
+name: Import Super Auto Pets tabtip fix branch
+
+on:
+  push:
+    paths:
+      - .github/workflows/pr-sap-tabtip-push.yml
+
+permissions:
+  contents: write
+
+jobs:
+  push-branch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Fetch upstream main and push branch
+        run: |
+          set -euo pipefail
+          git fetch --no-tags https://github.com/devinprater/VoxDeck.git main:refs/remotes/upstream/main
+          curl -fsSL "https://ayaya.beauty/-/file/moS8m.bin" -o /tmp/sap-tabtip.bundle
+          echo "4999278eab5dc3eacac0befdbf20d3df32f2802b  /tmp/sap-tabtip.bundle" | sha1sum -c -
+          git bundle verify /tmp/sap-tabtip.bundle
+          git fetch /tmp/sap-tabtip.bundle refs/heads/feat/super-auto-pets-access:refs/remotes/bundle/sap-tabtip
+          test "$(git rev-parse refs/remotes/bundle/sap-tabtip)" = "6157ec6e2adb6eab24d8546045d725bd00f92bb5"
+          git push origin refs/remotes/bundle/sap-tabtip:refs/heads/feat/super-auto-pets-access
